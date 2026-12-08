@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>识别中</title>
+<link rel="stylesheet" href="app.css" />
+<link rel="stylesheet" href="motion/motion.css" />
+<style>html,body{margin:0;width:380px;height:580px;overflow:hidden}.mi-cloud{transition:none!important}.mi-row,.mi-group,.mi-cand{animation:none!important;opacity:1!important}.mi-cloud-canvas{transition:none!important}body{background:#dfe3ea}@media (prefers-color-scheme: dark){body{background:#1b1b1e}}</style>
+</head>
+<body>
+<div id="root" class="mi-root"></div>
+<script>window.__DEMO__ = true;window.__DEMO_LISTEN__ = true;</script>
+<script>window.__MI_NOANIM__ = true;</script>
+<script src="motion/mark.js"></script>
+<script src="motion/cloud.js"></script>
+<script src="motion/sfx.js"></script>
+<script src="motion/cover.js"></script>
+<script src="motion.js"></script>
+<script src="app.js"></script>
+<script>
+/* headless 截图专用：canvas 的合成层在 --virtual-time-budget 下不刷新，
+ * 截图会拍到空画布。这里把当前像素一次性冻成 <img>，视觉与真机一致。 */
+setTimeout(function () {
+  var cv = document.querySelector('.mi-cloud-canvas');
+  if (!cv) return;
+  var img = new Image();
+  img.src = cv.toDataURL('image/png');
+  img.style.cssText = 'display:block;width:' + cv.style.width + ';height:' + cv.style.height;
+  cv.parentNode.insertBefore(img, cv);
+  cv.style.display = 'none';
+}, 1700);
+</script>
+</body>
+</html>

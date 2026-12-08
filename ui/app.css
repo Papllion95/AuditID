@@ -1,0 +1,1432 @@
+/* ---------------------------------------------------------------------------
+   AuditID — panel UI
+   Motion + material vocabulary follows Apple's WWDC "Designing Fluid
+   Interfaces": springs, velocity handoff, momentum projection, interruptible
+   transitions, translucent materials, scroll-edge fades, optical typography.
+   Nothing here animates with a fixed duration except pure one-shot affordances
+   (@keyframes are reserved for continuous loops: the mic rings, the levels).
+   --------------------------------------------------------------------------- */
+
+:root {
+  color-scheme: light dark;
+  --fg: rgba(20, 20, 22, 0.94);
+  --fg2: rgba(60, 60, 67, 0.62);
+  --fg3: rgba(60, 60, 67, 0.40);
+  --line: rgba(60, 60, 67, 0.14);
+  --line-soft: rgba(60, 60, 67, 0.08);
+  --bg: rgba(246, 246, 248, 0.72);
+  --hover: rgba(120, 120, 128, 0.10);
+  --press: rgba(120, 120, 128, 0.18);
+  --accent: #0a84ff;
+  --accent-2: #5e5ce6;
+  --ok: #2f9e44;
+  --err: #e03131;
+  /* Sheet is a *material*, not a white rectangle:半透明 + 背景模糊让下面的列表仍然透出来 */
+  --sheet: rgba(250, 250, 252, 0.90);
+  --field: rgba(120, 120, 128, 0.10);
+  /* 进度条轨道：比 --field 重一档。--field 是给输入框那种「几乎不要存在感」的底，
+     进度条是控件，压在 0.995 近白面板上时 0.10 的白灰会直接消失（实测未播区
+     与面板底色只差 12/255，等于没有进度条）。这一条单独标定。 */
+  --track: rgba(60, 60, 67, 0.26);
+  --sheet-strong: rgba(252, 252, 254, 0.94);
+  --card: rgba(255, 255, 255, 0.55);
+  --thumb: rgba(255, 255, 255, 0.96);
+  --shadow: 0 22px 54px rgba(0, 0, 0, 0.24), 0 2px 8px rgba(0, 0, 0, 0.08);
+  /* 歌词面板的底：可读性优先，比 --sheet 更实一档，否则永远是"灰雾" */
+  --lyr-bg: rgba(250, 250, 252, 0.995);
+  --bg-solid: #ffffff;
+  /* 把手是唯一常驻的关闭控件，浅色下要够深才看得见 */
+  --grab: rgba(60, 60, 67, 0.28);
+  --grab-hover: rgba(60, 60, 67, 0.50);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: rgba(255, 255, 255, 0.94);
+    --fg2: rgba(235, 235, 245, 0.62);
+    --fg3: rgba(235, 235, 245, 0.40);
+    --line: rgba(255, 255, 255, 0.13);
+    --line-soft: rgba(255, 255, 255, 0.07);
+    --bg: rgba(28, 28, 30, 0.68);
+    --hover: rgba(255, 255, 255, 0.09);
+    --press: rgba(255, 255, 255, 0.16);
+    --sheet: rgba(30, 30, 33, 0.90);
+    --lyr-bg: rgba(22, 22, 25, 0.99);
+    --bg-solid: #0b0b0d;
+    --field: rgba(120, 120, 128, 0.24);
+    --track: rgba(255, 255, 255, 0.22);
+    --sheet-strong: rgba(38, 38, 41, 0.94);
+    --card: rgba(255, 255, 255, 0.05);
+    /* 0.18 在深色下几乎和轨道同色，用户看到的就是「只有文字在变」。
+       提到 0.30 并补一层描边，滑块才真的看得出来在挪。 */
+    --thumb: rgba(255, 255, 255, 0.30);
+    --shadow: 0 22px 54px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.4);
+    --grab: rgba(235, 235, 245, 0.30);
+    --grab-hover: rgba(235, 235, 245, 0.54);
+  }
+}
+
+/* 提高对比度时材质退到接近实底，并补回边框 —— 半透明在强对比需求下是有害的 */
+@media (prefers-contrast: more) {
+  :root {
+    --bg: rgba(250, 250, 252, 0.98);
+    --sheet: rgba(252, 252, 253, 0.99);
+    --fg2: rgba(40, 40, 45, 0.78);
+    --fg3: rgba(40, 40, 45, 0.62);
+    --line: rgba(60, 60, 67, 0.3);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: rgba(22, 22, 24, 0.99); --sheet: rgba(26, 26, 29, 0.99); }
+  }
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 13px;
+  /* 正文到大字之间 tracking 从正到负；13px 视作正文，近乎 0 */
+  letter-spacing: -0.003em;
+  color: var(--fg);
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button { font: inherit; color: inherit; }
+button:focus { outline: none; }
+/* 程序移动焦点（打开浮层时把焦点送进去）不画描边，见 app.js 的 is-soft-focus */
+.is-soft-focus button:focus-visible,
+.is-soft-focus [tabindex]:focus-visible { outline: none; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 键盘可达的元素不只 button/input：可试听的行、候选行、进度条都在 tab 序里，
+   描边要贴着圆角画（负 offset），否则 380 宽下会顶到相邻行。 */
+.mi-row.is-song:focus-visible, .mi-cand:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mi-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+.mi-group button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+
+/* 只给读屏用的离屏节点（播报区）。不能用 display:none / visibility:hidden，
+   那会让 aria-live 的更新直接失效。 */
+.mi-sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+
+/* ---------- surfaces ---------- */
+
+.mi-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  /* 面板本身是一层材质：模糊 + 提饱和，让桌面在背后“存在但不抢戏” */
+  -webkit-backdrop-filter: blur(34px) saturate(180%);
+  backdrop-filter: blur(34px) saturate(180%);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .mi-root { background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root { --bg: rgba(248, 248, 250, 0.99); --sheet: rgba(252, 252, 253, 0.99); }
+}
+
+#mi-base { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+#mi-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
+#mi-overlay > * { pointer-events: auto; }
+
+/* ---------- header ---------- */
+
+.mi-head { position: relative; flex: 0 0 auto; padding: 15px 16px 11px; }
+.mi-ambient {
+  position: absolute; inset: -40% -12% auto -12%; height: 210px;
+  background-size: cover; background-position: center;
+  filter: blur(42px) saturate(1.35);
+  opacity: 0.2; pointer-events: none;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 92%);
+  mask-image: linear-gradient(180deg, #000 0%, transparent 92%);
+}
+.mi-head-in { position: relative; display: flex; align-items: center; gap: 12px; }
+
+/* ---------- 列表检索 ----------
+   记录攒到一两百条之后，「刚才那首」只能靠眼睛扫。平时收成一条 0 高度的线，
+   点一下才展开（头部不能常驻一个占地方的输入框，它抢的是列表的高度）。 */
+.mi-search {
+  display: flex; align-items: center; gap: 7px;
+  height: 0; margin-top: 0; padding: 0 10px; overflow: hidden;
+  border-radius: 10px; background: var(--field); color: var(--fg3);
+  opacity: 0; transform: translateY(-4px);
+  transition: height 0.24s cubic-bezier(0.32, 0.72, 0, 1), margin-top 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.2s ease, transform 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.mi-search.is-open { height: 30px; margin-top: 10px; opacity: 1; transform: none; }
+.mi-search input {
+  flex: 1 1 auto; min-width: 0; height: 100%; border: 0; background: transparent;
+  color: var(--fg); font: inherit; font-size: 12px; letter-spacing: -0.002em;
+  padding: 0; outline: none; appearance: none;
+}
+.mi-search input::placeholder { color: var(--fg3); }
+.mi-search input::-webkit-search-cancel-button { display: none; }
+.mi-search-x {
+  flex: 0 0 auto; width: 18px; height: 18px; border: 0; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(120, 120, 128, 0.28); color: var(--fg2); cursor: pointer; padding: 0;
+}
+.mi-search-x:hover { background: rgba(120, 120, 128, 0.4); }
+@media (prefers-reduced-motion: reduce) {
+  .mi-search { transition: opacity 0.12s ease; transform: none; }
+}
+
+.mi-mark {
+  /* 圆角与渐变跟 App 图标 haloA3 对齐：圆角 184.33/824 = 22.4% → 52px 下 11.6px */
+  position: relative; flex: 0 0 auto; width: 52px; height: 52px; border-radius: 12px;
+  display: flex; align-items: center; justify-content: center; color: #fff;
+  /* canvas 会整块盖住，这层只是脚本没跑起来时的兜底 */
+  background: linear-gradient(135deg, #8B8FF0 0%, #6C6BE8 46%, #2676F5 100%);
+  box-shadow: 0 6px 16px rgba(10, 132, 255, 0.28), inset 0 0.5px 0 rgba(255, 255, 255, 0.4);
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.3, 1), box-shadow 0.3s ease;
+}
+/* 2.0.1：原来这里有两层 mi-ring 描边环，缩放在 -1px 位置，视觉上和图标
+ * 叠成了一个「框」—— 用户反馈「图标和一个框框叠在一起」。聆听态改成只
+ * 喘一点外发光，不再画任何描边。 */
+.mi-mark.is-live {
+  transform: scale(1.02);
+  box-shadow: 0 6px 22px rgba(10, 132, 255, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.4);
+}
+
+.mi-head-text { min-width: 0; flex: 1 1 auto; }
+.mi-h1 {
+  margin: 0; font-size: 17px; font-weight: 650; line-height: 1.22;
+  /* 17px 属大字号：负 tracking，且行高收紧 */
+  letter-spacing: -0.021em;
+  display: flex; align-items: center; gap: 6px;
+}
+.mi-count {
+  margin-top: 3px; font-size: 11px; color: var(--fg2);
+  letter-spacing: 0.004em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* 主按钮：按下即缩放（pointerdown 由 JS 盖上 .is-pressed），松手弹回 */
+.mi-rec {
+  position: relative;             /* 呼吸辉光 .mi-rec::after 的定位基准 */
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+  height: 29px; padding: 0 12px; border-radius: 999px; border: 0; cursor: pointer;
+  background: linear-gradient(180deg, #2b93ff 0%, var(--accent) 100%);
+  color: #fff; font-size: 11.5px; font-weight: 600; letter-spacing: -0.006em;
+  box-shadow: 0 4px 12px rgba(10, 132, 255, 0.30), inset 0 0.5px 0 rgba(255, 255, 255, 0.34);
+  transition: transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.06), filter 0.12s ease;
+  will-change: transform;
+}
+.mi-rec:hover { filter: brightness(1.06); }
+.mi-rec:active, .mi-rec.is-pressed { transform: scale(0.955); transition-duration: 0.06s; }
+.mi-rec.is-busy {
+  padding: 0 12px 0 9px;
+  background: linear-gradient(180deg, #3c3c40 0%, #26262a 100%);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+}
+.mi-rec .mi-secs { font-variant-numeric: tabular-nums; opacity: 0.78; font-weight: 500; }
+
+.mi-bars { display: inline-flex; align-items: center; gap: 2px; height: 11px; }
+.mi-bars i { width: 2px; border-radius: 1px; background: #fff; animation: mi-bar 0.9s ease-in-out infinite; transform-origin: center; }
+.mi-bars i:nth-child(1) { height: 5px; animation-delay: 0s; }
+.mi-bars i:nth-child(2) { height: 10px; animation-delay: 0.15s; }
+.mi-bars i:nth-child(3) { height: 7px; animation-delay: 0.3s; }
+.mi-bars i:nth-child(4) { height: 11px; animation-delay: 0.45s; }
+@keyframes mi-bar { 0%, 100% { transform: scaleY(0.45); } 50% { transform: scaleY(1); } }
+
+/* ---------- listening band ---------- */
+
+.mi-live {
+  position: relative; display: flex; flex-direction: column; gap: 7px;
+  /* 外层 #mi-base 是 flex column：不锁死就会被 78px 点云撑不下而压缩，
+     再被 overflow:hidden 裁掉下半截 */
+  flex: 0 0 auto;
+  margin: 0 14px 9px; padding: 9px 11px 10px; border-radius: 12px;
+  background: linear-gradient(180deg, rgba(10, 132, 255, 0.13), rgba(10, 132, 255, 0.06));
+  border: 1px solid rgba(10, 132, 255, 0.16);
+  overflow: hidden;
+}
+.mi-live-row { display: flex; align-items: center; gap: 9px; }
+.mi-live-w { display: flex; align-items: center; gap: 2px; height: 16px; flex: 0 0 auto; }
+/* 18 根错相位的行波：每根延迟 -0.048s，18 根跨 0.86s，正好比一个周期
+   （1.05s）短一点 —— 视觉上是一个波峰从左推到右，而不是 18 根各跳各的。
+   关键帧从 3 段（三角插值）加到 7 段，峰顶和两侧才有弧度，不再是折线。 */
+.mi-live-w i {
+  width: 2px; height: 4px; border-radius: 1px; background: var(--accent);
+  animation: mi-live-wave 1.05s ease-in-out infinite;
+  animation-delay: calc(var(--i) * -0.048s);
+}
+@keyframes mi-live-wave {
+  0%   { height: 3px;  opacity: 0.42; }
+  18%  { height: 8px;  opacity: 0.70; }
+  36%  { height: 14px; opacity: 0.95; }
+  50%  { height: 16px; opacity: 1; }
+  64%  { height: 14px; opacity: 0.95; }
+  82%  { height: 8px;  opacity: 0.70; }
+  100% { height: 3px;  opacity: 0.42; }
+}
+.mi-live-t {
+  flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--fg2);
+  letter-spacing: 0.002em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 还在听：末尾三点给时间感，否则整块是静止的。
+   不用 content 逐帧变（Safari 不认），改成固定三点 + 宽度台阶揭示。 */
+.mi-live-t::after {
+  content: '···';
+  display: inline-block;
+  width: 0;
+  margin-left: 1px;
+  vertical-align: baseline;
+  overflow: hidden;
+  white-space: nowrap;
+  animation: mi-dots 1.2s steps(3, jump-end) infinite;
+}
+@keyframes mi-dots {
+  from { width: 0; }
+  to { width: 12px; }
+}
+.mi-live-p { height: 2.5px; border-radius: 2px; background: rgba(10, 132, 255, 0.18); overflow: hidden; }
+.mi-live-p i {
+  display: block; height: 100%; width: 0%; border-radius: 2px;
+  background: linear-gradient(90deg, #5e5ce6, var(--accent));
+  /* 进度是时间轴：线性推进才诚实，不套 spring */
+  transition: width 0.2s linear;
+}
+
+/* ---------- notice ---------- */
+
+.mi-notice {
+  margin: 0 14px 9px; display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: 11px; font-size: 11.5px; color: var(--fg2);
+  background: rgba(255, 159, 10, 0.12);
+  border: 1px solid rgba(255, 159, 10, 0.18);
+}
+.mi-dot { width: 6px; height: 6px; border-radius: 50%; background: #ff9f0a; flex: 0 0 auto; }
+.mi-notice button {
+  border: 0; background: transparent; color: var(--accent); font-weight: 600; cursor: pointer; padding: 0 2px;
+  white-space: nowrap;
+}
+
+/* ---------- list ---------- */
+
+.mi-list {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 8px 12px;
+  overscroll-behavior: contain;
+  /* 滚动边缘渐隐：替代上下的硬分割线 */
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
+}
+.mi-list::-webkit-scrollbar, .mi-sheet-body::-webkit-scrollbar { width: 0; height: 0; }
+
+.mi-group {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 9px 9px 4px; font-size: 10.5px; font-weight: 600; color: var(--fg3);
+  /* 小字号给正 tracking，字重不靠粗体补偿 */
+  letter-spacing: 0.055em; text-transform: uppercase;
+}
+.mi-group:first-child { padding-top: 2px; }
+.mi-group .mi-gcount { font-weight: 600; letter-spacing: 0; text-transform: none; opacity: 0.9; margin-left: 6px; }
+.mi-group button {
+  border: 0; background: transparent; color: var(--fg3); font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0; text-transform: none; cursor: pointer; padding: 3px 6px; border-radius: 6px;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+.mi-group button:hover { color: var(--err); background: var(--hover); }
+/* 清空的第二次点击：实心告警态。以前一下点中就抹掉全部历史，没有回头路。 */
+.mi-group button[data-armed="1"] { background: var(--err); color: #fff; }
+.mi-group button[data-armed="1"]:hover { background: var(--err); color: #fff; filter: brightness(1.08); }
+
+/* 播放条是浮在列表底部的（.mi-player 是 absolute）。出现时列表必须让出这一条，
+   否则最后一行被压在播放条下面 —— 380x580 的面板里实测重叠约 40px。 */
+.mi-root.has-player .mi-list { padding-bottom: calc(var(--player-h, 84px) + 18px); }
+
+/* 播放条在的时候，列表末尾多一块「点空白关掉」的可点区域 —— 视觉上什么都不是，
+   但给了用户一个不碰任何控件的退出口。用 ::after 是为了不占布局、不影响分页。 */
+.mi-root.has-player .mi-list::after {
+  content: ""; display: block; height: 10px;
+}
+.mi-root.has-player .mi-toast { bottom: calc(var(--player-h, 84px) + 8px); }
+/* 歌词页把提示放到顶部：底部是歌词与时间轴，任何浮层压上去都是在盖正文。 */
+.mi-root.has-lyr .mi-toast,
+.mi-root.has-lyr-card .mi-toast { top: 72px; bottom: auto; }
+
+/* 行本身不带动画：按下高亮是瞬时的，抬手的回弹交给 JS spring */
+.mi-row {
+  position: relative; display: flex; align-items: center; gap: 11px;
+  padding: 7px 8px; border-radius: 11px;
+  transition: background 0.13s ease;
+}
+.mi-row.is-song { cursor: pointer; }
+.mi-row:hover { background: var(--hover); }
+.mi-row:active, .mi-row.is-pressed { background: var(--press); }
+/* 折叠的「没听到声音」行：一整行都能点开，所以要 pointer 和键盘焦点。 */
+.mi-row.is-fold { cursor: pointer; }
+.mi-row.is-fold .mi-art { opacity: 0.55; }
+.mi-row.is-fold .mi-song { color: var(--fg2); }
+.mi-row.is-fold:hover .mi-unfold { color: var(--fg); background: var(--hover); }
+.mi-unfold {
+  display: flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 6px; color: var(--fg3);
+  /* chev 本身是「向下」的 V，转 -90° 才是「向右展开」；转 +90° 会朝左，
+     看着像「收回去」。 */
+  transform: rotate(-90deg); transition: color 0.13s ease, background 0.13s ease;
+}
+
+
+.mi-art {
+  position: relative; flex: 0 0 auto; width: 46px; height: 46px; border-radius: 10px;
+  background: var(--field) center / cover no-repeat;
+  display: flex; align-items: center; justify-content: center; color: var(--fg3);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14), inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
+}
+.mi-art.has-cover { color: transparent; }
+.mi-eq {
+  position: absolute; inset: 0; display: none; align-items: center; justify-content: center; gap: 2px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.mi-art.is-playing .mi-eq { display: flex; }
+.mi-art.is-playing svg { opacity: 0; }
+.mi-eq i { width: 2px; height: 5px; border-radius: 1px; background: #fff; animation: mi-eq 0.9s ease-in-out infinite; }
+.mi-eq i:nth-child(2) { animation-delay: 0.18s; }
+.mi-eq i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes mi-eq { 0%, 100% { height: 4px; } 50% { height: 13px; } }
+
+.mi-txt { min-width: 0; flex: 1 1 auto; }
+.mi-song {
+  font-size: 13.5px; font-weight: 600; line-height: 1.35;
+  letter-spacing: -0.008em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mi-artist {
+  margin-top: 3px; font-size: 11.5px; color: var(--fg2); line-height: 1.3;
+  letter-spacing: 0.002em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  display: flex; align-items: center; gap: 5px;
+}
+.mi-artist span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mi-sep { flex: 0 0 auto; opacity: 0.55; }
+.mi-badge {
+  flex: 0 0 auto; display: inline-flex; align-items: center; height: 15px; padding: 0 5px;
+  border-radius: 4px; font-size: 9.5px; font-weight: 600; letter-spacing: 0.006em;
+  background: var(--field); color: var(--fg2);
+}
+.mi-badge[data-src="netease"] { background: rgba(224, 49, 49, 0.13); color: #d6403a; }
+.mi-badge[data-src="audd"], .mi-badge[data-src="acrcloud"] { background: rgba(10, 132, 255, 0.14); color: #0a7ce0; }
+@media (prefers-color-scheme: dark) {
+  .mi-badge[data-src="netease"] { color: #ff6b64; }
+  .mi-badge[data-src="audd"], .mi-badge[data-src="acrcloud"] { color: #6bb2ff; }
+}
+/* 「听到 N 次」：同一首歌被重复识别时后端已经合并，这里只补一个计数。 */
+.mi-rep {
+  font-size: 10px; font-weight: 600; letter-spacing: 0.01em;
+  color: var(--fg3); white-space: nowrap;
+}
+
+.mi-dup {
+  color: var(--fg3); font-style: italic;
+  /* 专辑名只是用来区分同名版本的补充信息，空间紧张时它应该先让位给艺人名。
+     默认 flex 会按比例一起缩，结果艺人先被截成「Cathartic...」，
+     补充信息反而完整 —— 主次倒了。给它一个很大的 shrink，让它先缩。 */
+  flex: 0 100 auto; max-width: 30%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mi-weak { font-variant-numeric: tabular-nums; opacity: 0.82; }
+
+.mi-side { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; min-width: 62px; position: relative; }
+.mi-date { font-size: 10.5px; color: var(--fg3); font-variant-numeric: tabular-nums; letter-spacing: 0.004em; transition: opacity 0.13s ease; }
+.mi-acts {
+  position: absolute; right: -2px; display: flex; gap: 1px; opacity: 0; pointer-events: none;
+  transform: translateX(3px);
+  transition: opacity 0.13s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.05);
+}
+.mi-row:hover .mi-acts, .mi-row:focus-within .mi-acts { opacity: 1; pointer-events: auto; transform: none; }
+.mi-row:hover .mi-date, .mi-row:focus-within .mi-date { opacity: 0; }
+.mi-ico {
+  width: 26px; height: 26px; border-radius: 7px; border: 0; background: transparent;
+  color: var(--fg2); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-ico:hover { background: rgba(128, 128, 128, 0.18); color: var(--fg); }
+.mi-ico:active, .mi-ico.is-pressed { transform: scale(0.9); transition-duration: 0.06s; }
+.mi-ico[data-tone="ok"]:hover { color: var(--ok); }
+.mi-ico[data-tone="err"]:hover { color: var(--err); }
+
+.mi-pager {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 14px 0 4px; font-size: 10.5px; color: var(--fg2); font-variant-numeric: tabular-nums;
+}
+.mi-pager button {
+  width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
+  background: transparent; color: var(--fg2); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-pager button:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.mi-pager button:active:not(:disabled) { transform: scale(0.92); }
+.mi-pager button:disabled { opacity: 0.3; cursor: default; }
+
+.mi-tail {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin: 6px 4px 2px; padding: 10px; border-radius: 11px;
+  border: 1px dashed var(--line); color: var(--fg3); font-size: 10.5px; line-height: 1.55;
+  letter-spacing: 0.006em; text-align: center;
+}
+
+.mi-foldbar {
+  display: flex; align-items: center; gap: 4px; width: calc(100% - 4px);
+  margin: 2px 2px 8px; border-radius: 8px; overflow: hidden;
+  background: rgba(120, 120, 128, 0.10);
+  transition: background 0.13s ease;
+}
+.mi-foldbar:hover { background: rgba(120, 120, 128, 0.16); }
+.mi-foldbar-main {
+  display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0;
+  padding: 0 10px; height: 26px; border: 0; background: none; color: var(--fg3);
+  font-size: 10.5px; font-weight: 550; text-align: left; cursor: pointer;
+  transition: color 0.13s ease;
+}
+.mi-foldbar-main:hover { color: var(--fg2); }
+/* chev 本身朝下，转 180° 才是「向上收起」。 */
+.mi-foldbar-main svg { transform: rotate(180deg); opacity: 0.7; flex: none; }
+.mi-foldbar-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi-foldbar-main em { margin-left: auto; font-style: normal; font-weight: 600; color: var(--accent); flex: none; }
+/* 整批删除：跟前半段分开，靠一条细竖线划开，避免误点 */
+.mi-foldbar-del {
+  display: grid; place-items: center; width: 30px; height: 26px; flex: none;
+  border: 0; border-left: 1px solid var(--line); background: none; color: var(--fg3);
+  cursor: pointer; transition: color 0.13s ease, background 0.13s ease;
+}
+.mi-foldbar-del:hover { color: var(--err); background: rgba(224, 49, 49, 0.08); }
+.mi-foldbar-del:disabled { opacity: 0.5; cursor: default; }
+
+.mi-blank {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 54px 26px; text-align: center; color: var(--fg2);
+}
+.mi-blank-mark {
+  width: 56px; height: 56px; border-radius: 16px; display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(150deg, rgba(94, 92, 230, 0.16), rgba(10, 132, 255, 0.16));
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, 0.12);
+}
+.mi-blank-t { font-size: 13px; font-weight: 600; color: var(--fg); letter-spacing: -0.004em; }
+.mi-blank-s { font-size: 11.5px; line-height: 1.68; max-width: 244px; letter-spacing: 0.002em; }
+.mi-blank b { color: var(--fg); font-weight: 600; }
+/* 下载失败后的重试键：以前只有一句 2 秒消失的 toast，浮层里什么都不留。 */
+.mi-retry {
+  margin-top: 2px; padding: 0 16px; height: 30px; border-radius: 15px; border: 0;
+  background: var(--field); color: var(--fg); font-size: 12px; font-weight: 600;
+  font-family: inherit; letter-spacing: -0.002em; cursor: pointer;
+  transition: background 0.16s ease, transform 0.14s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.mi-retry:hover { background: var(--field-strong, rgba(120, 120, 128, 0.20)); }
+.mi-retry:active { transform: scale(0.96); }
+
+/* ---------- 行内右键菜单 ----------
+   试听/歌词/下载原来只活在「悬停才出现」的三个小图标里，
+   触控板轻点、读屏、键盘都够不着。 */
+.mi-menu {
+  position: absolute; z-index: 60; min-width: 168px; padding: 5px;
+  display: flex; flex-direction: column; gap: 1px;
+  border-radius: 12px; background: var(--sheet-strong, rgba(38, 38, 41, 0.94));
+  backdrop-filter: blur(28px) saturate(1.4);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+  animation: mi-menu-in 0.16s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+.mi-menu button {
+  appearance: none; border: 0; background: transparent; color: var(--fg);
+  font: inherit; font-size: 12.5px; font-weight: 500; text-align: left;
+  padding: 7px 10px; border-radius: 8px; cursor: pointer; letter-spacing: -0.002em;
+}
+.mi-menu button:hover, .mi-menu button:focus-visible { background: var(--field); outline: none; }
+.mi-menu button[data-tone="err"] { color: var(--err); }
+@keyframes mi-menu-in {
+  from { opacity: 0; transform: scale(0.96) translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) { .mi-menu { animation: none; } }
+
+/* ---------- skeleton (检索音源时的占位) ----------
+   等聚合站应答要几秒，以前整块是空白 + 一句灰字，看起来像卡住。
+   骨架条用一条横向渐变扫过；keyframes 用在这里是顺的，本文件约定
+   「@keyframes 只做连续循环」，扫光就是循环。 */
+.mi-skel { display: flex; flex-direction: column; padding: 2px 12px 0; }
+.mi-skel-row { display: flex; align-items: center; gap: 9px; padding: 7px 2px; }
+.mi-skel-art {
+  flex: 0 0 auto; width: 32px; height: 32px; border-radius: 6px;
+  background: var(--line-soft);
+}
+.mi-skel-lines { flex: 1 1 auto; display: flex; flex-direction: column; gap: 6px; }
+.mi-skel-l {
+  height: 9px; border-radius: 5px; width: 100%;
+  background: linear-gradient(90deg, var(--line-soft) 0%, var(--line) 40%, var(--line-soft) 80%);
+  background-size: 300% 100%;
+  animation: mi-shimmer 1.25s linear infinite;
+}
+.mi-skel-l.is-short { width: 46%; opacity: 0.72; }
+.mi-skel-note { padding: 9px 14px 2px; font-size: 11px; color: var(--fg3); letter-spacing: 0.01em; }
+@keyframes mi-shimmer { from { background-position: 130% 0; } to { background-position: -30% 0; } }
+
+/* ---------- player (floating material) ---------- */
+/* 2.1.0 起按 Apple Music 迷你条重排：
+   第一行 = 封面 + 歌名/艺人 + 上一首/播放/下一首/关闭（按钮横排、垂直居中）
+   第二行 = 已播时间 + 进度轨道 + 总时长
+   2.0.1 的「进度条 absolute 吊在底沿 + 时间孤零零贴在左边」是最像浏览器
+   原生 <audio> 的地方 —— 轨道没有停靠点、时间没有配对，看不清是控件组。  */
+
+.mi-player {
+  position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 25;
+  display: flex; flex-direction: column; gap: 7px; padding: 9px 11px 8px;
+  border-radius: 16px;
+  /* 材质：aural 的表面不是纯灰玻璃 —— 顶部一道极淡的白色受光，
+     底部压一层暗，中间保持通透，这样叠在列表上时边缘才有体积。 */
+  /* 底色 alpha 乘 --mt：进场那一瞬间等于全透明，落定后是 0.80。
+     linear-gradient 里那两层也一起乘，否则淡入时会先看到一道白边。 */
+  background:
+    linear-gradient(180deg,
+      rgba(255, 255, 255, calc(0.10 * var(--mt, 1))),
+      rgba(255, 255, 255, calc(0.02 * var(--mt, 1))) 46%,
+      rgba(0, 0, 0, calc(0.06 * var(--mt, 1)))),
+    rgba(28, 28, 31, calc(0.80 * var(--mt, 1)));
+  -webkit-backdrop-filter: blur(30px) saturate(1.5) brightness(1.02);
+  backdrop-filter: blur(30px) saturate(1.5) brightness(1.02);
+  color: #fff;
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.42),
+    0 2px 8px rgba(0, 0, 0, 0.22),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.16),
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.34);
+  /* 进场/退场的 translateY 由 JS spring 写入 CSS 变量。
+     opacity 不再参与 —— WebKit 里元素自身 opacity < 1 会让 backdrop-filter
+     直接失效，播放条进场的那 200ms 就是一块"透明塑料板"，玻璃感全无。
+     淡入改由背景 alpha 承担（见下面的 --mt 计算），视觉上一样，玻璃一直在。 */
+  transform: translate3d(0, calc(var(--dy, 0px) + 14px * (1 - var(--mt, 0))), 0) scale(calc(0.96 + 0.04 * var(--mt, 0)));
+  will-change: transform;
+  isolation: isolate;
+}
+/* 上缘受光线：1px 的渐变描边比死白 border 更像玻璃的倒角 */
+.mi-player::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), transparent 30%);
+  -webkit-mask-image: linear-gradient(180deg, #000, transparent 32%);
+  mask-image: linear-gradient(180deg, #000, transparent 32%);
+}
+
+/* ---- 第一行 ---- */
+.mi-p-top { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.mi-player .mi-art {
+  width: 36px; height: 36px; border-radius: 9px; box-shadow: none;
+  color: rgba(255, 255, 255, 0.55); cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.04);
+}
+.mi-player .mi-art:active { transform: scale(0.94); }
+.mi-player-txt { flex: 1 1 auto; min-width: 0; cursor: pointer; }
+.mi-player-title {
+  font-size: 12.5px; font-weight: 650; letter-spacing: -0.008em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mi-player-sub {
+  margin-top: 1.5px; font-size: 10.5px; color: rgba(255, 255, 255, 0.62);
+  letter-spacing: 0.002em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 动作簇：主控（播放）在中间，左右对称放上一首/下一首，关闭退到最右且更小 ——
+   三者字号必须递减，否则关闭键会和上一首抢视觉重量。 */
+.mi-p-acts { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.mi-p-side, .mi-p-ico, .mi-p-play {
+  flex: 0 0 auto; border: 0; background: transparent; color: #fff; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background 0.12s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.06), opacity 0.12s ease;
+}
+.mi-p-side { width: 28px; height: 28px; border-radius: 8px; color: rgba(255, 255, 255, 0.92); }
+.mi-p-ico { width: 26px; height: 26px; border-radius: 8px; color: rgba(255, 255, 255, 0.5); margin-left: 1px; }
+.mi-p-side:hover, .mi-p-ico:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.mi-p-side:active, .mi-p-ico:active { transform: scale(0.9); transition-duration: 0.06s; }
+.mi-p-side:disabled { opacity: 0.24; pointer-events: none; }
+/* 播放键：整条唯一的高对比元素。2.2.0 换成玻璃质感 ——
+   用户给的参考图是"淡蓝半透明圆环 + 中心实心白三角"，不是实心白圆。
+   做法：半透明白底 + 一层极淡的内高光（左上受光） + 一圈 1px 亮描边
+   + 一层外扩柔光（模拟光穿过玻璃的散射）。
+   注意不能给这个键自己加 backdrop-filter：它已经在 .mi-player 的玻璃里，
+   嵌套第二层玻璃会把播放条底下的列表糊成一片灰（同 .mi-lyr 踩过的坑）。 */
+.mi-p-play {
+  position: relative; width: 32px; height: 32px; border-radius: 50%; margin: 0 3px;
+  color: #fff;
+  /* 白色玻璃压在深色播放条上会读成"灰色塑料"（白 alpha 被底下的黑吃掉一半）。
+     参考图本身是蓝调的，这里跟着走蓝色玻璃：深条上亮得起来，且和歌词页
+     那颗 44px 的大播放键是同一套颜色，同一首 App 里不该有两个播放键长相。 */
+  background:
+    radial-gradient(120% 120% at 32% 22%, rgba(255, 255, 255, 0.66), rgba(255, 255, 255, 0.10) 48%, rgba(255, 255, 255, 0.04) 100%),
+    linear-gradient(168deg, #62adff 0%, #1188ff 56%, #0068d8 100%);
+  box-shadow:
+    0 4px 12px rgba(0, 110, 255, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.30),
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    inset 0 -1px 1px rgba(0, 50, 120, 0.26);
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  transition: background 0.18s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.06), box-shadow 0.18s ease;
+}
+/* 外扩柔光：光在玻璃边缘散开的那种光晕。用 ::before 而不是再加一层 shadow，
+   因为 box-shadow 的扩散是硬边的，这里要的是一圈渐隐。 */
+.mi-p-play::before {
+  content: ""; position: absolute; inset: -3px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0) 78%);
+  opacity: 0; transition: opacity 0.22s ease;
+}
+.mi-p-play:hover {
+  background:
+    radial-gradient(120% 120% at 32% 22%, rgba(255, 255, 255, 0.80), rgba(255, 255, 255, 0.18) 46%, rgba(255, 255, 255, 0.10) 100%),
+    linear-gradient(168deg, #79bcff 0%, #2e97ff 56%, #1a7ae4 100%);
+  transform: scale(1.04);
+}
+.mi-p-play:hover::before { opacity: 1; }
+.mi-p-play:active { transform: scale(0.93); transition-duration: 0.06s; }
+/* 播放中：三角换成暂停条时，底色稍亮一档，让「正在响」这件事在缩略尺度上也读得出来 */
+/* 播放中不换配色（蓝色已经是强调色，再亮一档就发白），只把外扩柔光点亮 ——
+   "正在响"这件事交给柔光呼吸，比换底色更不抢注意力。 */
+.mi-player.is-playing .mi-p-play::before,
+.mi-lyr.is-playing .mi-p-play::before { opacity: 1; }
+
+/* ---- 第二行：时间 + 轨道 ---- */
+.mi-p-seek { display: flex; align-items: center; gap: 8px; }
+.mi-p-time {
+  flex: 0 0 auto; font-size: 9.5px; font-weight: 500; letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.48); font-variant-numeric: tabular-nums;
+}
+.mi-p-time[data-dur] { text-align: right; }
+
+/* 进度条：静息 3px，按下/拖动长到 6px（height 由 JS spring 驱动 --trk）。
+   2.0.1 是 2.5px 且 absolute 吊在底沿 —— 在 Retina 上糊成一根发丝。 */
+.mi-track {
+  position: relative; flex: 1 1 auto; min-width: 0;
+  height: var(--trk, 3px);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.20); cursor: pointer; touch-action: none;
+  transition: background 0.12s ease;
+}
+.mi-track::before { content: ""; position: absolute; left: 0; right: 0; top: -10px; bottom: -10px; }
+.mi-track i {
+  /* width 必须显式归零：i 是块级元素，不写宽度就是 auto = 撑满整条轨道，
+     于是「还没开始播 / 时长未知」的时候进度条看起来是 100% 已播完。
+     这个坑在歌词面板里最明显 —— 它一打开就画了一次轨道，而那时往往还没 paint 过。 */
+  display: block; width: 0; height: 100%; border-radius: 3px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.78), #fff);
+  pointer-events: none;
+}
+.mi-track .mi-knob {
+  position: absolute; top: 50%; left: var(--knob, 0%); width: 12px; height: 12px;
+  margin: -6px 0 0 -6px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.42);
+  opacity: var(--knob-o, 0);
+  transform: scale(var(--knob-s, 0.6));
+  pointer-events: none;
+}
+/* 悬停先露一个小圆点（可点的暗示），按下才长成完整的手柄 */
+.mi-player:hover .mi-knob { opacity: 1; --knob-s: 0.78; }
+.mi-track.is-drag .mi-knob { opacity: 1; --knob-s: 1.06; }
+.mi-track.is-drag { background: rgba(255, 255, 255, 0.28); }
+
+/* ---------- 歌词面板（2.1 全屏展开态） ---------- */
+/* 决定：摊开歌词时它不是"半屏浮层 + 底部播放条"，而是接手整块面板 ——
+   Apple Music / Spotify 打开歌词都是这个模型。理由：
+     ① 两个播放控件同时在场（浮层底部一个、播放条一个）是"廉价感"的第一来源；
+     ② 半屏浮层要让位给播放条，接缝永远要拿 1px 亮线去糊；
+     ③ 整屏之后歌词能用满 380×580，能放 5~7 行上下文，才谈得上"沉浸"。
+   播放条在摊开期间整体淡出（JS 加 .is-lyr-open）。 */
+
+.mi-lyr-scrim {
+  position: absolute; inset: 0; z-index: 34;
+  /* scrim 自己不做 backdrop-filter：和面板的模糊叠在一起会把背景糊两遍、发灰。
+     同样不用 opacity 淡入（会让子元素的 backdrop-filter 失效），压暗写进 alpha。 */
+  background: rgba(0, 0, 0, calc(0.34 * var(--mt, 1)));
+  will-change: background;
+}
+.mi-lyr {
+  position: absolute; left: 0; right: 0; top: 0; bottom: 0;
+  display: flex; flex-direction: column;
+  border-radius: 20px 20px 0 0;
+  /* 材质：只有这一层做 backdrop-filter。暗色 saturate 收到 1.3 —— 1.6 会把
+     彩色封面推成荧光噪点，这是"脏"的一半来源；不加 scrim 的第二层模糊是另一半。
+     底色单独提到 .94：歌词是可读性优先的界面，透太多就永远是"灰雾"。 */
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.012) 40%, rgba(0, 0, 0, 0.10)),
+    var(--lyr-bg);
+  box-shadow: 0 -18px 60px rgba(0, 0, 0, 0.46), inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(34px) saturate(1.3) brightness(1.02);
+  backdrop-filter: blur(34px) saturate(1.3) brightness(1.02);
+  /* 不能用 opacity 做进出场：WebKit 下元素自身 opacity < 1 会让 backdrop-filter
+     直接失效，进场那半秒玻璃是"透明框"，看着最脏。位移走 transform 就够。 */
+  transform: translate3d(0, calc(var(--dy, 0px) + 460px * (1 - var(--mt, 0))), 0);
+  overflow: hidden;
+  will-change: transform;
+  isolation: isolate;
+}
+/* 顶边一道极淡的受光线，代替死白的 1px border */
+/* ---------- 歌词面板的第二种形态：卡片式 ----------
+   沉浸全屏是主推（整屏都是词，能同时看到上下 3 行上下文）。
+   卡片式是备选：面板只占下面 62%，上面的列表还露着，适合「一边看列表一边哼」。
+   两种形态共用同一套 DOM 与滚动逻辑，只换尺寸 —— 这样对比测试才有意义。 */
+.mi-lyr.is-card {
+  top: auto; bottom: 0; height: 62%;
+  border-radius: 20px 20px 0 0;
+  /* 卡片形态必须接近实底。它只占下面 62%，上面露着的列表就在正后方 ——
+     半透明 + backdrop-filter 会把列表文字糊成一团灰影压在歌词上（实测很脏），
+     而且这正是"看着像浏览器播放器"的那种廉价感来源。全屏形态靠藏掉列表解决，
+     卡片形态不能藏（露着的列表就是它的卖点），所以底色做实。 */
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.012) 40%, rgba(0, 0, 0, 0.10)),
+    var(--bg-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-color-scheme: dark) {
+  .mi-lyr.is-card { background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.01) 40%, rgba(0, 0, 0, 0.14)),
+    #141418; }
+}
+.mi-lyr.is-card .mi-lyr-hd { padding: 12px 16px 2px; }
+.mi-lyr.is-card .mi-lyr-body { padding: 0 22px; }
+/* 卡片态词区只有 225px（沉浸态 421px），上下各 15%/24% 的羽化一减，真正
+   全不透明的只剩中间一条 —— 卡片的卖点"看得见上下文"就没了。羽化带按比例
+   收窄，边缘仍然化掉，但可读区从约 2 行回到 4 行。 */
+.mi-lyr.is-card .mi-lyr-body {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 9%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 9%, #000 86%, transparent 100%);
+}
+.mi-lyr.is-card .mi-lyr-foot { padding: 6px 18px 14px; gap: 8px; }
+.mi-lyr.is-card .mi-lyr-foot .mi-p-play { width: 40px; height: 40px; }
+.mi-lyr.is-card .mi-lyr-foot .mi-p-side { width: 34px; height: 34px; }
+.mi-lyr.is-card .mi-l.is-on { font-size: 16.5px; padding: 6px 0; }
+/* 卡片态只有 225px 高的词区（面板 62% 减去头部与底栏），按沉浸那套行距只放得下
+   3 行 —— 上一行、当前行、下一行，再远处全是化掉的。而卡片态的卖点恰恰是
+   「能看见上下文」，3 行等于把卖点丢了。这里把行距收紧一档、字号降半号，
+   同样 225px 能放进 5 行：当前行 + 前后各两行。 */
+.mi-lyr.is-card .mi-l { padding: 4px 0; font-size: 14px; line-height: 1.3; }
+.mi-lyr.is-card .mi-l .tr { margin-top: 2px; font-size: 10px; }
+/* 卡片态没有整屏的暗角帮忙压场，相邻行要更狠地退后，当前行才立得起来 */
+.mi-lyr.is-card .mi-l.is-near { opacity: 0.72; }
+.mi-lyr.is-card .mi-l.is-far { opacity: 0.24; }
+.mi-lyr.is-card .mi-l.is-on { font-size: 17px; padding: 5px 0; letter-spacing: -0.016em; }
+.mi-lyr.is-card .mi-l.is-on .tr { font-size: 11px; }
+/* 卡片态下 scrim 收成很轻的一层：列表还要能看见，压太黑就变成两个不相干的界面。 */
+.mi-lyr-scrim.is-card { background: rgba(0, 0, 0, 0.18); }
+
+/* ---------- 第三种形态：焦点（Apple Music 的专辑色沉浸） ----------
+   和沉浸全屏的区别不是尺寸，是"底色从哪来"：
+     沉浸 = 半透明玻璃 + 封面糊色做点缀（能透出后面的列表，有层次）
+     焦点 = 整个面板被专辑色染满、加暗角，玻璃退到几乎看不见（读词优先）
+   实测在亮色壁纸 + 暗色封面的组合下，焦点版比沉浸版的字更立得住，
+   因为不需要跟背后的列表抢注意力。 */
+.mi-lyr.is-focus {
+  /* 底必须是"近乎不透明"的一层：焦点版读词优先，后面列表里任何一行字透上来都是脏的。
+     不能指望 backdrop-filter 把它糊掉 —— 它只负责给玻璃质感，不负责遮字。 */
+  /* 完全不透明：焦点版是"单独一页"，不是"浮在列表上的一层"。
+     试过 0.92 —— 后面列表里那几行白字会以 8% 的浓度透上来，正好落在歌词字缝里，
+     看着像重影。这里的颜色只是打底色，真正的色调来自上面那层 .mi-lyr-bg。 */
+  background:
+    radial-gradient(120% 70% at 50% 0%, rgba(255, 255, 255, 0.06), transparent 60%),
+    #08090e;
+  -webkit-backdrop-filter: blur(50px) saturate(1.6) brightness(0.52);
+  backdrop-filter: blur(50px) saturate(1.6) brightness(0.52);
+}
+/* 取色层放到满、去掉羽化 —— 焦点版就是要它铺满整块 */
+.mi-lyr.is-focus .mi-lyr-bg {
+  left: -30%; right: -30%; top: -24%; height: 148%;
+  filter: blur(64px) saturate(1.9) brightness(0.62);
+  -webkit-mask-image: none; mask-image: none;
+}
+.mi-lyr.is-focus .mi-lyr-bg.is-on { opacity: 0.96; }
+/* 暗角：四周压下去，中间那几行字才浮起来 */
+.mi-lyr.is-focus::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0;
+  background: radial-gradient(130% 92% at 50% 46%, transparent 30%, rgba(0, 0, 0, 0.42) 100%);
+}
+/* 歌词区收窄、行距放开：整屏只在中间三分之一放 5 行 */
+.mi-lyr.is-focus .mi-lyr-body { padding: 0 34px; }
+.mi-lyr.is-focus .mi-l { padding: 8px 0; font-size: 15px; color: #fff; }
+/* 译文行自己带一个 color，不会被父级 .mi-l 覆盖 —— 浅色系统主题下 var(--fg) 是深色，
+   叠在压黑的底上就成了黑底黑字。焦点版必须把它显式改回白色。 */
+.mi-lyr.is-focus .mi-l .tr { color: #fff; opacity: 0.56; }
+.mi-lyr.is-focus .mi-l.is-on { font-size: 19.5px; font-weight: 740; padding: 11px 0; }
+.mi-lyr.is-focus .mi-l.is-on .tr { font-size: 12px; }
+.mi-lyr.is-focus .mi-lyr-scrim,
+/* 全屏歌词面板在场时，把列表整层藏掉。
+   面板本身是 0.996 不透明的，列表在下面一点用没有；而 WebKit 对带
+   will-change: transform 的元素做合成时会把下层内容一起采样，进场头 150ms
+   能看到列表文字以 30% 浓度透上来（重影）。藏掉下层是最干净的解法，
+   也不会影响关闭动画 —— 关闭时 has-lyr 立刻移除，列表正好在面板滑走时露出来。
+   卡片版靠的就是露出来的列表，所以必须覆盖回 visible。 */
+.mi-root.has-lyr #mi-base { visibility: hidden; }
+.mi-root.has-lyr-card #mi-base { visibility: visible; }
+
+.mi-lyr-scrim.is-focus { background: rgba(0, 0, 0, 0.55); }
+.mi-lyr.is-focus .mi-lyr-hd .mi-lyr-s { color: rgba(255, 255, 255, 0.58); }
+.mi-lyr.is-focus .mi-lyr-hd .mi-lyr-n { color: #fff; }
+.mi-lyr.is-focus .mi-lyr-foot .mi-track { background: rgba(255, 255, 255, 0.20); }
+.mi-lyr.is-focus .mi-lyr-foot .mi-track i { background: rgba(255, 255, 255, 0.94); }
+.mi-lyr.is-focus .mi-lyr-foot .mi-p-time { color: rgba(255, 255, 255, 0.50); }
+.mi-lyr.is-focus .mi-p-side { color: rgba(255, 255, 255, 0.86); }
+.mi-lyr.is-focus .mi-p-ico { color: rgba(255, 255, 255, 0.52); }
+.mi-lyr.is-focus .mi-l.is-near { opacity: 0.80; }
+.mi-lyr.is-focus .mi-l.is-far { opacity: 0.34; }
+.mi-lyr.is-focus .mi-l.is-past { opacity: 0.26; }
+/* 焦点版永远走深色配色，浅色系统主题也不切换（底已经压黑了）。
+   注意这里必须把"按变量取色"的控件全部改回白色 —— 浅色主题下 --fg 是深色，
+   白底黑图标的那颗播放键会变成深底深图标，直接看不见。 */
+@media (prefers-color-scheme: light) {
+  .mi-lyr.is-focus { color: rgba(255, 255, 255, 0.96); }
+  .mi-lyr.is-focus .mi-l { color: #fff; }
+}
+.mi-lyr.is-focus .mi-lyr-foot .mi-p-play {
+  background: rgba(255, 255, 255, 0.96); color: #111;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+}
+.mi-lyr.is-focus .mi-lyr-foot .mi-p-play:hover { background: #fff; }
+.mi-lyr.is-focus .mi-lyr-hd .mi-ico { color: rgba(255, 255, 255, 0.62); }
+.mi-lyr.is-focus .mi-lyr-hd .mi-ico:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.mi-lyr.is-focus .mi-lyr-hd .mi-p-mode.is-on { color: rgba(255, 255, 255, 0.95); }
+.mi-lyr.is-focus .mi-lyr-hd .mi-lyr-n,
+.mi-lyr.is-focus .mi-lyr-hd .mi-lyr-s { color: #fff; }
+.mi-lyr.is-focus .mi-lyr-hd .mi-lyr-s { opacity: 0.62; }
+.mi-lyr.is-focus .mi-l:focus-visible { outline-color: rgba(255, 255, 255, 0.8); }
+
+.mi-lyr::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 26px; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13), transparent);
+  -webkit-mask-image: linear-gradient(180deg, #000, transparent);
+  mask-image: linear-gradient(180deg, #000, transparent);
+}
+
+/* 背景取色层：把封面糊成一大片色，给面板定调。
+   注意它不做 backdrop-filter —— 只能有一层玻璃，第二层就是灰雾。 */
+.mi-lyr-bg {
+  position: absolute; left: -20%; right: -20%; top: -18%; height: 78%;
+  background-size: cover; background-position: center;
+  filter: blur(58px) saturate(1.45) brightness(0.72);
+  opacity: 0; transform: scale(1.12);
+  pointer-events: none; z-index: 0;
+  transition: opacity 0.5s ease;
+  -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,.92) 0%, rgba(0,0,0,.42) 52%, transparent 88%);
+  mask-image: linear-gradient(180deg, rgba(0,0,0,.92) 0%, rgba(0,0,0,.42) 52%, transparent 88%);
+}
+.mi-lyr-bg.is-on { opacity: 0.72; }
+@media (prefers-color-scheme: light) {
+  /* 亮色下同样的参数会把封面"漂白"：brightness(1.14) 一上去，封面里的蓝就被
+     推到近白，面板只剩一层灰雾，用户看到的就是"发白、平、没有情绪"。
+     亮色要反过来压亮度、把饱和度顶上去，让封面色真的留下来给人定调；
+     同时把遮罩往下拉长，色不至于走一半就断成灰底。 */
+  .mi-lyr-bg {
+    filter: blur(72px) saturate(2.2) brightness(0.86);
+    -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,.95) 0%, rgba(0,0,0,.62) 60%, rgba(0,0,0,.20) 90%, transparent 100%);
+    mask-image: linear-gradient(180deg, rgba(0,0,0,.95) 0%, rgba(0,0,0,.62) 60%, rgba(0,0,0,.20) 90%, transparent 100%);
+  }
+  .mi-lyr-bg.is-on { opacity: 0.8; }
+}
+
+.mi-lyr-hd {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 9px;
+  padding: 16px 14px 6px 16px; position: relative; z-index: 1;
+}
+/* 头部右侧现在有 4 个键（静音/循环/下载/关闭）。380 宽下按默认 26px + 9px 间距，
+   歌名只剩 140px —— 一行标题要被截两次。所以这一排统一收到 24px、间距 2px。 */
+.mi-lyr-hd .mi-ico { width: 24px; height: 24px; border-radius: 7px; }
+.mi-lyr-hd .mi-ico + .mi-ico { margin-left: -2px; }
+.mi-lyr-hd .mi-art { width: 42px; height: 42px; border-radius: 11px; }
+.mi-lyr-tx { flex: 1 1 auto; min-width: 0; }
+.mi-lyr-n {
+  font-size: 14px; font-weight: 680; letter-spacing: -0.014em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mi-lyr-s {
+  margin-top: 3px; font-size: 10.5px; color: var(--fg3); letter-spacing: 0.004em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 挂着翻唱条目的词：副标题换个颜色提一句，别让人以为就是原唱的词。
+   只染色不加图标 —— 这里是 10.5px 的小字，多一个符号反而更乱。 */
+.mi-lyr-s.is-cover { color: color-mix(in srgb, var(--accent) 72%, var(--fg3)); }
+
+/* 内容区：上下羽化，字到边缘是"化掉"而不是"被切掉"。 */
+.mi-lyr-body {
+  flex: 1 1 auto; min-height: 0; overflow: hidden; position: relative;
+  text-align: center; padding: 0 26px;
+  /* 可拖拽的词区：默认会把拖动解释成"选中文字"，一路把歌词刷蓝很脏 */
+  -webkit-user-select: none; user-select: none;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 15%, #000 76%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 15%, #000 76%, transparent 100%);
+}
+.mi-lyr-lines {
+  display: flex; flex-direction: column;
+  will-change: transform;
+  /* 每行一次写入 transform，由 audio clock 驱动 —— 不靠 scroll 事件反推 */
+}
+
+/* 歌词阶梯：焦点行由「字号 + 字重 + 透明度」三件事共同决定。
+   2.0.1 所有非当前行是同一个灰，看不出在读哪一行；这里做四档。 */
+.mi-l {
+  padding: 6px 0; font-size: 14.5px; line-height: 1.38;
+  font-weight: 560; letter-spacing: -0.008em;
+  /* 颜色只用一个（正文色），浓度全部交给 opacity —— AppKit 里做同样的事，
+     两种颜色叠加两次透明度会让浅色底下的行直接消失。 */
+  color: var(--fg); opacity: 0.52;
+  cursor: pointer; border-radius: 10px;
+  transform: scale(0.965); transform-origin: center;
+  transition:
+    opacity 0.24s ease,
+    color 0.24s ease,
+    transform 0.34s cubic-bezier(0.32, 0.72, 0, 1),
+    font-size 0.24s ease;
+}
+.mi-l .tx { display: block; }
+.mi-l .tr {
+  display: block; margin-top: 3px; font-size: 10.5px; font-weight: 400;
+  color: var(--fg); opacity: 0.6; letter-spacing: 0.004em;
+}
+/* 相邻行：抬到 100% 刻度，做出"离焦点一步"的层次 */
+.mi-l.is-near { opacity: 0.84; transform: scale(1); }
+/* 再远：明显退后（景深不用 blur —— blur 会把字读坏，也吃 GPU） */
+.mi-l.is-far { opacity: 0.26; }
+/* 已经唱过的行：比未唱的更淡一档，暗示"过去了" */
+.mi-l.is-past { opacity: 0.20; }
+/* 当前行：只放大字号、不加 scale —— scale 会把文字光栅化得发虚 */
+.mi-l.is-on {
+  font-size: 18px; font-weight: 720; line-height: 1.28;
+  letter-spacing: -0.018em; color: var(--fg); opacity: 1;
+  padding: 9px 0; transform: scale(1);
+}
+.mi-l.is-on .tr { font-size: 11.5px; color: var(--accent); opacity: 0.92; font-weight: 500; }
+/* 浅色底上同一组透明度会显得过淡（深字 * 低 alpha 掉得更快），
+   所以浅色模式整体抬一档 —— 两套主题要分别标定，不能共用一套系数。 */
+@media (prefers-color-scheme: light) {
+  .mi-l { opacity: 0.62; }
+  .mi-l.is-near { opacity: 0.88; }
+  .mi-l.is-far { opacity: 0.40; }
+  .mi-l.is-past { opacity: 0.30; }
+  .mi-l .tr { opacity: 0.80; }
+}
+.mi-l:active { transform: scale(0.985); }
+.mi-l:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mi-lyr-hint { padding: 40px 0; font-size: 12px; color: var(--fg3); }
+
+/* 载入歌词时的骨架：6 条宽度不等的占位，各自差 90ms 起跳。
+   行高刻意按真歌词的行距给（46px 一档），词到位时不会整页往上跳。 */
+.mi-lyr-skel { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 18px 0 0; }
+.mi-lyr-skel-hint { font-size: 11.5px; color: var(--fg3); letter-spacing: 0.01em; margin-bottom: 2px; }
+.mi-lyr-skel-l {
+  display: block; height: 13px; border-radius: 7px;
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--fg) 9%, transparent),
+    color-mix(in srgb, var(--fg) 15%, transparent) 45%,
+    color-mix(in srgb, var(--fg) 9%, transparent));
+  background-size: 220% 100%;
+  animation: mi-lyr-breathe 1.5s ease-in-out infinite;
+}
+@keyframes mi-lyr-breathe {
+  0%, 100% { background-position: 120% 0; opacity: 0.62; }
+  50% { background-position: -20% 0; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mi-lyr-skel-l { animation: none; opacity: 0.8; }
+}
+
+/* ---------- 没有歌词时的空态 ----------
+   纯音乐、冷门曲、断网都会走到这里。以前是面板直接消失（点了像没反应），
+   现在面板留着，老老实实说一句，并给一个「重新获取」。
+   视觉上做得比 hint 重一点：一个淡图标 + 标题 + 说明 + 一颗胶囊按钮，
+   不至于让整屏看起来像加载失败。 */
+.mi-lyr-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; padding: 28px 12px; text-align: center;
+}
+.mi-lyr-empty-mark {
+  width: 44px; height: 44px; border-radius: 14px;
+  display: grid; place-items: center; margin-bottom: 2px;
+  color: var(--fg3);
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+}
+@media (prefers-color-scheme: light) {
+  .mi-lyr-empty-mark { background: rgba(0, 0, 0, 0.04); box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06); }
+}
+.mi-lyr-empty-t { font-size: 14px; font-weight: 660; letter-spacing: -0.01em; color: var(--fg); }
+.mi-lyr-empty-s {
+  font-size: 11.5px; line-height: 1.5; color: var(--fg3);
+  max-width: 250px; margin: 0 auto;
+}
+.mi-lyr-retry {
+  margin-top: 6px; padding: 6px 16px; border: 0; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  transition: background 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-lyr-retry:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.mi-lyr-retry:active { transform: scale(0.95); }
+
+/* 手动滚动词区时：光标换成抓取、字不再响应点击态（正在滚不是在选句） */
+.mi-lyr.is-scrolling .mi-lyr-body { cursor: grabbing; }
+.mi-lyr.is-scrolling .mi-l { cursor: grabbing; }
+.mi-lyr-body { cursor: grab; }
+/* 滚动中不要那层「点击行会缩一下」的反馈，会和拖拽打架 */
+.mi-lyr.is-scrolling .mi-l:active { transform: scale(0.965); }
+
+/* 底部：进度（时间两端） + 五键一排（与迷你条同一套尺寸表，主控 44） */
+.mi-lyr-foot {
+  flex: 0 0 auto; padding: 8px 22px 20px; display: flex; flex-direction: column; gap: 12px;
+  position: relative; z-index: 1;
+}
+.mi-lyr-foot .mi-p-seek { display: flex; align-items: center; gap: 9px; }
+/* 循环键放在进度条左端（Apple Music 的 "逐句/循环" 也在这条线上），
+   不占主控那一行 —— 主控行只留五个播放动作，视线才不乱。 */
+.mi-p-mode {
+  flex: 0 0 auto; width: 26px; height: 26px; border: 0; padding: 0;
+  display: grid; place-items: center; border-radius: 7px;
+  background: transparent; color: var(--fg3); cursor: pointer;
+  transition: color 0.2s ease, background 0.2s ease;
+}
+.mi-p-mode:hover { background: var(--hover); }
+.mi-p-mode.is-on { color: var(--accent); }
+.mi-p-mode.is-off { color: var(--fg3); }
+.mi-lyr-foot .mi-p-track-wrap { display: flex; align-items: center; gap: 9px; }
+.mi-lyr-foot .mi-track { background: var(--track); }
+.mi-lyr-foot .mi-track i { background: linear-gradient(90deg, rgba(10, 132, 255, 0.55), var(--accent)); }
+.mi-lyr-foot .mi-p-time { color: var(--fg2); }
+/* 五个键等距铺满整行时，上一首/下一首被推到最外侧，读起来像"五个同级按钮"，
+   中间的播放键反而没有重心。Apple Music 是聚成一簇：后退/前进在外、上一首/
+   下一首贴着播放键。用负 margin 收拢外侧两个，让视觉重心落在中间。 */
+.mi-lyr-foot .mi-p-trans { display: flex; align-items: center; justify-content: center; gap: 2px; }
+.mi-lyr-foot .mi-p-trans > :first-child { margin-right: 16px; }
+.mi-lyr-foot .mi-p-trans > :last-child { margin-left: 16px; }
+.mi-lyr-foot .mi-p-side { width: 38px; height: 38px; color: var(--fg2); }
+.mi-lyr-foot .mi-p-side:hover { background: var(--hover); color: var(--fg); }
+.mi-lyr-foot .mi-p-side:disabled { opacity: 0.24; pointer-events: none; }
+/* 歌词页的播放键：玻璃质感（用户给的参考图 = 半透明圆 + 白色实心三角 + 一圈柔光）。
+   歌词面板本身是近白材质，纯白玻璃会直接消失，所以底色走蓝色系 ——
+   既贴合参考图的蓝调，也在白底上给足了形状。白色三角压在上面才是"亮"的。 */
+.mi-lyr-foot .mi-p-play {
+  position: relative; width: 44px; height: 44px; border-radius: 50%;
+  color: #fff;
+  background:
+    radial-gradient(130% 130% at 34% 20%, rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0.10) 44%, rgba(255, 255, 255, 0.03) 100%),
+    linear-gradient(168deg, #59a9ff 0%, #0a84ff 58%, #0066d6 100%);
+  box-shadow:
+    0 6px 18px rgba(10, 132, 255, 0.38),
+    0 2px 6px rgba(10, 132, 255, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.68),
+    inset 0 -1px 1px rgba(0, 60, 140, 0.30);
+  transition: transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.06), box-shadow 0.2s ease, filter 0.2s ease;
+}
+/* 柔光：光从玻璃边缘散出去那圈。box-shadow 的扩散是硬边，这里要的是一圈渐隐。 */
+.mi-lyr-foot .mi-p-play::before {
+  content: ""; position: absolute; inset: -5px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(10, 132, 255, 0.26), rgba(10, 132, 255, 0) 76%);
+  opacity: 0; transition: opacity 0.24s ease;
+}
+.mi-lyr-foot .mi-p-play:hover {
+  transform: scale(1.05);
+  filter: saturate(1.08) brightness(1.04);
+  box-shadow:
+    0 8px 24px rgba(10, 132, 255, 0.46),
+    0 2px 8px rgba(10, 132, 255, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.74),
+    inset 0 -1px 1px rgba(0, 60, 140, 0.30);
+}
+.mi-lyr-foot .mi-p-play:hover::before { opacity: 1; }
+.mi-lyr-foot .mi-p-play:active { transform: scale(0.93); transition-duration: 0.06s; }
+
+/* 歌词摊开时迷你播放条整体退场：两套播放控件同时在场最显廉价 */
+.mi-player.is-lyr-open { opacity: 0; pointer-events: none; transform: translate3d(0, 12px, 0) scale(0.98); }
+.mi-player { transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.32, 0.72, 0, 1); }
+
+/* ---------- toast ---------- */
+
+.mi-toast {
+  position: absolute; left: 50%; bottom: 20px; z-index: 40;
+  max-width: 88%; padding: 8px 14px; border-radius: 999px; font-size: 11.5px;
+  background: rgba(30, 30, 33, 0.9); color: #fff;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transform: translate3d(-50%, calc(10px * (1 - var(--mt, 0))), 0) scale(calc(0.96 + 0.04 * var(--mt, 0)));
+  opacity: var(--mt, 0);
+  will-change: transform, opacity;
+}
+
+/* ---------- sheet ---------- */
+
+.mi-scrim {
+  position: absolute; inset: 0; z-index: 30;
+  display: flex; align-items: center; justify-content: center;
+  padding: 12px; background: rgba(0, 0, 0, 0.34);
+  /* 是 scrim 承担 materialize 的 blur 渐入，sheet 只做 scale/opacity —— 便宜且观感一致 */
+  -webkit-backdrop-filter: blur(calc(16px * var(--mt, 0))) saturate(1.1);
+  backdrop-filter: blur(calc(16px * var(--mt, 0))) saturate(1.1);
+  opacity: var(--mt, 0);
+  will-change: opacity;
+}
+.mi-sheet {
+  width: 100%; max-height: 92%; display: flex; flex-direction: column;
+  border-radius: 17px; background: var(--sheet); box-shadow: var(--shadow);
+  /* 32% 透光的玻璃 + 30px 模糊，下面列表的行标题仍能读出轮廓（实测重影很脏）。
+     把不透明度抬到 0.90、模糊抬到 44px：材质感还在，字彻底糊掉。 */
+  -webkit-backdrop-filter: blur(44px) saturate(180%);
+  backdrop-filter: blur(44px) saturate(180%);
+  overflow: hidden;
+  transform: translate3d(0, calc(var(--dy, 0px) + 10px * (1 - var(--mt, 0))), 0)
+             scale(calc(0.94 + 0.06 * var(--mt, 0)));
+  opacity: calc(0.25 + 0.75 * var(--mt, 0));
+  will-change: transform;
+  touch-action: none;
+}
+.mi-sheet.is-dragging { cursor: default; }
+.mi-sheet-head {
+  position: relative;
+  display: flex; align-items: center; gap: 10px; padding: 13px 13px 11px;
+  cursor: default; touch-action: none;
+}
+.mi-ncm-slot:empty { display: none; }
+.mi-sheet-head .mi-art { width: 40px; height: 40px; border-radius: 9px; }
+/* 2.0.1：把手撤掉，关闭改成右上角 X（和歌词浮层同一套）。
+   往下拖仍然有效 —— 拖拽区是整个 head，只是不再有那根胶囊。 */
+.mi-sheet-x {
+  flex: 0 0 auto; margin-left: 2px;
+}
+.mi-sheet.is-dragging .mi-sheet-x { opacity: 0.4; pointer-events: none; }
+.mi-sheet-body {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: 2px 0 10px;
+  overscroll-behavior: contain;
+  /* 底部渐隐代替 1px 分割线：内容滚到边缘时自然消失 */
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(180deg, #000 calc(100% - 22px), transparent 100%);
+}
+.mi-sechead {
+  display: flex; justify-content: space-between; align-items: baseline;
+  padding: 7px 14px 5px; font-size: 10px; color: var(--fg3); letter-spacing: 0.02em;
+}
+.mi-cand {
+  display: flex; align-items: center; gap: 9px; padding: 7px 12px 7px 14px; cursor: pointer;
+  transition: background 0.12s ease;
+}
+.mi-cand:hover { background: var(--hover); }
+.mi-cand:active, .mi-cand.is-pressed { background: var(--press); }
+.mi-cand[data-on="1"] { background: rgba(10, 132, 255, 0.1); }
+.mi-radio {
+  flex: 0 0 auto; width: 15px; height: 15px; border-radius: 50%; border: 1.4px solid var(--line);
+  display: flex; align-items: center; justify-content: center; font-size: 9px; color: #fff;
+  transition: background 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.06), border-color 0.14s ease, transform 0.2s cubic-bezier(0.2, 1.3, 0.4, 1);
+}
+.mi-cand[data-on="1"] .mi-radio { background: var(--accent); border-color: var(--accent); transform: scale(1.06); }
+.mi-cand-art {
+  flex: 0 0 auto; width: 32px; height: 32px; border-radius: 6px;
+  background: var(--field) center / cover no-repeat;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+}
+.mi-cand-txt { min-width: 0; flex: 1 1 auto; }
+.mi-cand-name { font-size: 12px; font-weight: 600; letter-spacing: -0.006em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mi-cand-sub { margin-top: 1px; font-size: 10px; color: var(--fg2); letter-spacing: 0.006em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mi-cand-dur { flex: 0 0 auto; font-size: 10px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+/* 试听键：静息隐形，悬停才出现；正在放的那一行常显蓝色暂停 */
+.mi-pb {
+  flex: 0 0 auto; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--fg2); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  opacity: 0; transform: scale(0.9);
+  transition: opacity 0.13s ease, background 0.12s ease, transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-cand:hover .mi-pb { opacity: 1; transform: none; }
+.mi-pb:hover { background: rgba(120, 120, 128, 0.16); color: var(--fg); }
+.mi-pb:active, .mi-pb.is-pressed { transform: scale(0.86); transition-duration: 0.06s; }
+.mi-pb.is-on { opacity: 1; color: var(--accent); transform: none; }
+.mi-pb.is-on:hover { background: transparent; color: var(--accent); }
+
+.mi-sheet-foot { flex: 0 0 auto; padding: 9px 13px 13px; }
+.mi-foot-wrap { display: flex; flex-direction: column; gap: 8px; }
+/* 格式选择只出现一次，放在下载按钮旁边：格式是「选中那个版本」的属性 */
+.mi-seg {
+  position: relative; display: flex; padding: 2px; border-radius: 8px;
+  background: var(--field); isolation: isolate;
+}
+/* 选中态是一块会滑动的 thumb，不是逐个 chip 换底色 */
+.mi-seg-thumb {
+  position: absolute; top: 2px; bottom: 2px; left: 0; z-index: -1;
+  border-radius: 6px; background: var(--thumb);
+  /* 位置与宽度都由 JS 写入：--sx 是目标按钮的 offsetLeft，--sw 是它的 offsetWidth */
+  width: var(--sw, 0px);
+  transform: translateX(var(--sx, 0px));
+  /* 深色底上单靠填充色不够，再加一圈 8% 白描边把边缘勾出来 */
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+  will-change: transform, width;
+}
+.mi-seg button {
+  flex: 1 1 0; height: 25px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--fg2); font-size: 10.5px; cursor: pointer; white-space: nowrap;
+  font-variant-numeric: tabular-nums; display: flex; align-items: center; justify-content: center; gap: 4px;
+  transition: color 0.16s ease;
+}
+.mi-seg button[data-on="1"] { color: var(--fg); font-weight: 600; }
+.mi-seg b { font-weight: 600; color: var(--fg3); font-size: 10px; }
+.mi-seg button[data-on="1"] b { color: var(--fg2); }
+
+.mi-foot-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.mi-foot-main .mi-field { flex: 1 1 auto; }
+.mi-foot-main .mi-hint { margin: 0 0 0 2px; max-width: 100%; }
+.mi-field { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.mi-input {
+  flex: 1 1 0; min-width: 0; height: 29px; padding: 0 9px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--field); color: var(--fg); font-size: 11px;
+  letter-spacing: 0.002em;
+  text-overflow: ellipsis;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.mi-input:focus { border-color: var(--accent); background: transparent; box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.16); outline: none; }
+.mi-dir {
+  /* 不让它被压缩成 "dl"：宁可让文件名输入框先缩短。 */
+  flex: 0 0 auto; max-width: 112px; height: 27px; padding: 0 7px; border: 0; border-radius: 7px;
+  background: var(--field); font-size: 10.5px; color: var(--fg2);
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; cursor: pointer;
+  transition: background 0.12s ease, transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-dir:hover { background: var(--hover); }
+.mi-dir:active, .mi-dir.is-pressed { background: var(--press); transform: scale(0.97); transition-duration: 0.06s; }
+.mi-dir svg { flex: 0 0 auto; opacity: 0.85; }
+.mi-dir em { min-width: 0; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mi-ghost {
+  flex: 0 0 auto; height: 29px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: transparent; color: var(--fg); font-size: 11px; cursor: pointer;
+  transition: background 0.12s ease, transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-ghost:hover { background: var(--hover); }
+.mi-ghost:active { transform: scale(0.97); }
+.mi-hint { margin-top: 6px; font-size: 10px; color: var(--fg3); line-height: 1.55; letter-spacing: 0.004em; }
+.mi-primary {
+  flex: 0 0 auto; height: 31px; padding: 0 16px; border-radius: 8px; border: 0;
+  background: linear-gradient(180deg, #2b93ff, var(--accent)); color: #fff;
+  font-size: 12px; font-weight: 600; cursor: pointer; letter-spacing: -0.004em;
+  box-shadow: 0 3px 10px rgba(10, 132, 255, 0.28), inset 0 0.5px 0 rgba(255, 255, 255, 0.3);
+  transition: transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.06), filter 0.12s ease;
+}
+.mi-primary:hover:not(:disabled) { filter: brightness(1.06); }
+.mi-primary:active:not(:disabled), .mi-primary.is-pressed:not(:disabled) { transform: scale(0.965); transition-duration: 0.06s; }
+.mi-primary:disabled { opacity: 0.6; cursor: default; box-shadow: none; }
+.mi-done { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ok); min-width: 0; flex: 1 1 auto; }
+.mi-done-txt {
+  display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mi-done-txt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi-done .mi-ico { flex: 0 0 auto; color: var(--fg2); }
+
+/* ---------- 网易云（登录条 / 状态横幅 / 官方徽章） ---------- */
+.mi-account { flex: 0 0 auto; padding: 0 12px 8px; }
+.mi-account button {
+  width: 100%; height: 28px; display: flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px dashed rgba(236, 65, 65, 0.42); border-radius: 9px; background: rgba(236, 65, 65, 0.06);
+  color: #d43a3a; font-size: 11px; cursor: pointer;
+  transition: background 0.13s ease, border-color 0.13s ease, transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-account button:hover { background: rgba(236, 65, 65, 0.12); border-color: rgba(236, 65, 65, 0.7); }
+.mi-account button:active, .mi-account button.is-pressed { transform: scale(0.985); transition-duration: 0.06s; }
+.mi-account button:disabled { opacity: 0.5; cursor: default; }
+@media (prefers-color-scheme: dark) {
+  .mi-account button { color: #ff7b7b; border-color: rgba(255, 110, 110, 0.4); background: rgba(255, 90, 90, 0.1); }
+}
+
+.mi-ncm {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
+  margin: 0 12px 8px; padding: 7px 10px; border-radius: 9px;
+  font-size: 10.5px; color: var(--fg2);
+  background: rgba(120, 120, 128, 0.08);
+}
+.mi-ncm svg { flex: 0 0 auto; opacity: 0.9; }
+.mi-ncm-t { min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.004em; }
+.mi-ncm button {
+  flex: 0 0 auto; height: 20px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: transparent; color: var(--fg2); font-size: 10px; cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+.mi-ncm button:hover { border-color: var(--fg3); color: var(--fg); }
+.mi-ncm[data-tone="ok"] { color: var(--ok); background: rgba(47, 158, 68, 0.09); }
+.mi-ncm[data-tone="warn"] { color: #b8860b; background: rgba(255, 176, 32, 0.11); }
+@media (prefers-color-scheme: dark) {
+  .mi-ncm[data-tone="warn"] { color: #e8b45a; }
+  .mi-ncm[data-tone="ok"] { color: #5fce7e; }
+}
+.mi-ncm-dot {
+  flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  animation: mi-pulse 1.1s ease-in-out infinite;
+}
+@keyframes mi-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1); } }
+
+.mi-tag {
+  display: inline-block; margin-left: 5px; padding: 0 4px; height: 13px; line-height: 13px;
+  border-radius: 3px; font-size: 8.5px; font-weight: 600; letter-spacing: 0.02em;
+  color: #d43a3a; background: rgba(236, 65, 65, 0.12); vertical-align: 1px;
+}
+@media (prefers-color-scheme: dark) {
+  .mi-tag { color: #ff7b7b; background: rgba(255, 90, 90, 0.16); }
+}
+.mi-cand-art.is-ncm { background-image: linear-gradient(135deg, #f25c5c, #c62f2f); }
+.mi-cand + .mi-cand { box-shadow: inset 0 1px 0 var(--line-soft); }
+.mi-sechead + .mi-cand { box-shadow: none; }
+
+/* ---------- demo only ---------- */
+body.mi-demo { background: #dfe3ea; }
+@media (prefers-color-scheme: dark) { body.mi-demo { background: #1b1b1e; } }
+
+/* ---------- reduced motion ----------
+   Apple: 位移换成交叉淡入，不做 scale/translate 的弹簧跑动。
+   这里直接把所有 spring 驱动的变量钉死，JS 侧也会走即时分支。 */
+@media (prefers-reduced-motion: reduce) {
+  .mi-sheet, .mi-player, .mi-toast, .mi-scrim, .mi-lyr, .mi-lyr-scrim { transform: none !important; opacity: 1 !important; }
+  .mi-scrim { -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+  .mi-lyr { transform: none !important; }
+  .mi-rec, .mi-ico, .mi-primary, .mi-dir, .mi-ghost, .mi-pb, .mi-seg-thumb, .mi-acts, .mi-radio {
+    transition-duration: 0.001s !important;
+  }
+  .mi-rec:active, .mi-rec.is-pressed { transform: none; }
+  /* 骨架条的扫光是无限循环，减少动态时直接停在中间那一帧。 */
+  .mi-skel-l { animation: none; background: var(--line); }
+}
+
+/* ---- 亮色歌词面板：头部图标与底部控件补对比度 ----
+   面板在亮色下是一整块浅蓝玻璃（实测底 ~#E7E8EA），--fg2/--fg3 叠上去
+   只有 3.3:1（时间标签）和 2.8:1（头部图标）；9.5px 的小字按 WCAG 要
+   4.5:1，左侧五个播放键也要 3:1 才算可用。这里只给歌词面板加规则，
+   不动全局变量 —— 列表和迷你条在亮色下仍是浅底，改变量会把它们一起压重。
+   放在文件末尾是因为 .mi-p-mode.is-off 与前面 .mi-lyr-foot .mi-p-time
+   的优先级与这两条相同，靠后来者胜出。 */
+@media (prefers-color-scheme: light) {
+  /* 焦点形态是"深底 + 封面色"，系统在亮色模式下它依然是深底 —— 必须排除，
+     否则深图标压在深蓝上什么都看不见（SonicID 亮色截图里踩到过）。 */
+  .mi-lyr:not(.is-focus) .mi-lyr-hd .mi-ico { color: rgba(28, 28, 34, 0.80); }
+  .mi-lyr:not(.is-focus) .mi-lyr-hd .mi-ico.mi-p-mode.is-off { color: rgba(28, 28, 34, 0.66); }
+  .mi-lyr:not(.is-focus) .mi-lyr-hd .mi-ico:hover { color: rgba(18, 18, 22, 0.96); background: rgba(20, 20, 24, 0.08); }
+  .mi-lyr:not(.is-focus) .mi-lyr-foot .mi-p-time { color: rgba(34, 34, 40, 0.86); font-weight: 600; }
+  .mi-lyr:not(.is-focus) .mi-lyr-foot .mi-p-side { color: rgba(26, 26, 32, 0.82); }
+  .mi-lyr:not(.is-focus) .mi-lyr-foot .mi-p-side:hover { color: rgba(14, 14, 18, 0.96); background: rgba(20, 20, 24, 0.07); }
+  .mi-lyr:not(.is-focus) .mi-lyr-foot .mi-p-side:disabled { color: rgba(26, 26, 32, 0.28); }
+  /* 深色下不换成纯黑圆（会和背景糊成一块），只把蓝色压暗一档保留玻璃感 */
+  .mi-lyr:not(.is-focus) .mi-lyr-foot .mi-p-play {
+    background:
+      radial-gradient(130% 130% at 34% 20%, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.06) 44%, rgba(255, 255, 255, 0.02) 100%),
+      linear-gradient(168deg, #2f7fe0 0%, #0a6bd8 60%, #004f9e 100%);
+    box-shadow:
+      0 6px 20px rgba(0, 0, 0, 0.46),
+      inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  }
+  .mi-lyr:not(.is-focus) .mi-lyr-foot .mi-p-play:hover { filter: brightness(1.10); }
+  /* 焦点形态下头部两个 is-off 的图标原本是 .62 白，压在深蓝上仍偏淡。 */
+  .mi-lyr.is-focus .mi-lyr-hd .mi-ico.mi-p-mode.is-off { color: rgba(255, 255, 255, 0.72); }
+}
+/* 搜索无结果的空态：给一个能真的走出去的按钮，而不是让人自己回去删字。 */
+.mi-blank-btn {
+  margin-top: 4px; padding: 0 18px; height: 32px; border-radius: 16px; border: 0;
+  background: rgba(120, 120, 128, 0.16); color: var(--fg);
+  font-size: 12px; font-weight: 600; letter-spacing: -0.004em;
+  transition: background 0.16s ease, transform 0.12s ease;
+}
+.mi-blank-btn:hover { background: rgba(120, 120, 128, 0.24); }
+.mi-blank-btn:active { transform: scale(0.96); }

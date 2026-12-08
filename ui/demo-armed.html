@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>识别音乐</title>
+<link rel="stylesheet" href="app.css" />
+<link rel="stylesheet" href="motion/motion.css" />
+
+<style>
+html,body{margin:0;width:380px;height:580px;overflow:hidden}
+.mi-cloud{transition:none!important}
+.mi-group,.mi-cand,.mi-row{animation:none!important;opacity:1!important}
+.mi-row.is-fresh::after{animation-delay:-0.45s!important;animation-duration:1.15s!important;animation-play-state:paused!important;animation-fill-mode:both!important}
+.mi-row.is-fresh{background-color:rgba(10,132,255,.10)!important;animation:none!important}
+.mi-cloud-canvas{transition:none!important}
+/* 演示页要把浮层定在「落定」那一帧：--mt 是 JS spring 写的进度变量，
+   headless 里弹簧不跑，停在 0 就等于浮层还卡在进场位（播放条会被推出视口 3px）。 */
+.mi-player,.mi-sheet,.mi-lyr,.mi-scrim,.mi-lyr-scrim,.mi-toast{--mt:1!important}
+body{background:#dfe3ea}
+@media (prefers-color-scheme: dark){body{background:#1b1b1e}}
+</style>
+</head>
+<body>
+<div id="root" class="mi-root"></div>
+<script>window.__DEMO__ = true;</script>
+<script>window.__MI_NOANIM__ = true;</script>
+<script>window.__DEMO_ARMED__ = true;</script>
+<script src="motion/mark.js"></script>
+<script src="motion/cloud.js"></script>
+<script src="motion/sfx.js"></script>
+<script src="motion/cover.js"></script>
+<script src="motion.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

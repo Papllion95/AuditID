@@ -1,0 +1,28 @@
+# --- 构建产物（不入库）---
+build/
+dist/
+*.dmg
+*.tar.gz
+*.zip
+
+# --- 运行组件大二进制（用 ./scripts/fetch-deps.sh 拉取）---
+# node 226MB / ffmpeg 63MB，超过 GitHub 单文件 100MB 限制，也吃满仓库配额。
+src/AuditID.app/Contents/Resources/runtime/bin/node
+src/AuditID.app/Contents/Resources/runtime/bin/ffmpeg
+
+# --- 构建中间态 ---
+.tmp-node/
+.tmp-ff/
+.node-*.tar.gz
+.ffmpeg.zip
+
+# --- macOS ---
+.DS_Store
+._*
+Icon\r
+
+# --- 签名（每次构建重新生成）---
+**/_CodeSignature/
+
+# --- 本地日志/临时文件 ---
+*.log

@@ -1,0 +1,284 @@
+/* AuditID · 动效补丁的宿主样式
+ *
+ * 这个文件只做「补丁」该做的事：给已有 DOM 加上它原本没有的运动。
+ * 所有入场动画都挂在 .no-anim 的开关后面 —— 面板重画时如果内容没变，
+ * JS 会给根节点加 .no-anim，动画就不会每秒重播一遍。
+ */
+
+/* ---------- 0. 重画保护 ---------- */
+/* 只压入场动画，不动 hover/按压的 transition，否则重画后手感会僵一下 */
+.no-anim .mi-row,
+.no-anim .mi-group,
+.no-anim .mi-cand,
+.no-anim .mi-cloud-canvas {
+  animation: none !important;
+}
+
+/* ---------- 1. 顶部 mark：canvas 接管 ---------- */
+.mi-mark.has-motion {
+  background: none;
+  color: transparent;
+}
+
+.mi-mark.has-motion > svg { display: none; }
+
+.mi-mark-canvas {
+  display: block;
+  border-radius: 13px;
+  pointer-events: none;
+}
+
+/* 听取中：canvas 自己会有一圈扩散边，DOM 的双环压暗一点 */
+.mi-mark.has-motion.is-live::before,
+.mi-mark.has-motion.is-live::after {
+  border-color: rgba(10, 132, 255, 0.32);
+  animation-duration: 1.8s;
+}
+
+/* ---------- 2. 音效开关 ---------- */
+.mi-snd {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  margin-right: -2px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(120, 120, 128, 0.18);
+  color: rgba(235, 235, 245, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.14s ease;
+}
+
+.mi-snd:hover { background: rgba(120, 120, 128, 0.30); color: #fff; }
+.mi-snd:active { transform: scale(0.92); }
+
+.mi-snd svg { width: 14px; height: 14px; }
+.mi-snd .snd-x { opacity: 0; }
+.mi-snd .snd-wave { opacity: 1; transition: opacity 0.16s ease; }
+.mi-snd.is-off { color: rgba(235, 235, 245, 0.44); }
+.mi-snd.is-off .snd-x { opacity: 1; }
+.mi-snd.is-off .snd-wave { opacity: 0; }
+
+/* ---------- 3. 聆听面板 + 声波点云 ---------- */
+.mi-cloud {
+  position: relative;
+  /* 父级 .mi-live 是 flex column：不给 flex:none 的话 78px 会被 flex-shrink 压回 0，
+     画布永远拿不到高度（这是点云空白的真正原因） */
+  flex: 0 0 auto;
+  height: 0;
+  overflow: hidden;
+  margin-top: 0;
+  transition: height 0.36s cubic-bezier(0.2, 0.85, 0.25, 1),
+              margin-top 0.36s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.mi-cloud.is-on {
+  height: 96px;
+  margin-top: 6px;
+}
+
+.mi-cloud-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.4s ease 0.06s;
+}
+
+.mi-cloud.is-on .mi-cloud-canvas { opacity: 1; }
+
+/* ---------- 4. 列表：新结果逐条浮起来 ---------- */
+@keyframes mi-row-in {
+  from { opacity: 0; transform: translateY(9px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* 入场动画只在 .mi-row--in 上：这个 class 由 app.js 按「这行是不是新出现的」
+ * 逐行加。挂在 .mi-row 上的话，任何一次重画（删记录 / 开始识别 / 切页）
+ * 都会让整列行从 opacity:0 重播，看起来就是整页跳一下。
+ *
+ * fill-mode 必须是 backwards、不能是 both：both 会把最后一帧（transform: none）
+ * 永久钉在元素上，而 CSS 动画的优先级高于普通声明 —— 于是下面那条
+ * .mi-row.is-song:hover { transform: translateY(-1px) } 永远不生效，
+ * 整列行怎么悬停都纹丝不动。backwards 只在 delay 期间顶住起始帧，
+ * 跑完就交还给普通样式，悬停抬起才动得起来。 */
+.mi-row {
+  transition: transform 0.2s cubic-bezier(0.2, 0.85, 0.25, 1),
+              background 0.16s ease;
+}
+
+.mi-row--in {
+  animation: mi-row-in 0.44s cubic-bezier(0.2, 0.85, 0.25, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 42ms);
+}
+
+/* 新识别出来的那一条：入场之后再走一道斜向扫光。
+ * 为什么是扫光而不是再放大一次：放大已经交给入场动画了，重复放大只会
+ * 让列表"抖"；扫光是一条横扫过去的高光，不改变布局，注意力却落在它身上。
+ * 只扫一次（animation-iteration-count 默认 1），不循环 —— 列表里有个一直在
+ * 闪的行，是那种"网页感"最重的东西。 */
+.mi-row.is-fresh {
+  position: relative;
+  overflow: hidden;
+  animation: mi-row-in 0.44s cubic-bezier(0.2, 0.85, 0.25, 1) backwards,
+             mi-fresh-glow 2.4s ease-out 0.16s 1 backwards;
+}
+.mi-row.is-fresh::after {
+  content: "";
+  position: absolute; top: 0; bottom: 0; left: -60%; width: 55%;
+  pointer-events: none;
+  /* 两端都必须收到全透明：末端留一点点蓝，会在扫光尾巴上留一条硬直边。 */
+  background: linear-gradient(100deg, rgba(10, 132, 255, 0), rgba(10, 132, 255, 0.17) 48%, rgba(10, 132, 255, 0));
+  transform: skewX(-14deg);
+  animation: mi-fresh-sweep 1.15s cubic-bezier(0.22, 0.68, 0.2, 1) 0.30s 1 both;
+}
+@keyframes mi-fresh-sweep {
+  from { transform: translateX(0) skewX(-14deg); opacity: 0; }
+  18%  { opacity: 1; }
+  to   { transform: translateX(280%) skewX(-14deg); opacity: 0; }
+}
+@keyframes mi-fresh-glow {
+  0%   { background-color: rgba(10, 132, 255, 0.13); }
+  45%  { background-color: rgba(10, 132, 255, 0.06); }
+  100% { background-color: transparent; }
+}
+@media (prefers-color-scheme: light) {
+  .mi-row.is-fresh::after {
+    background: linear-gradient(100deg, transparent, rgba(10, 132, 255, 0.13) 45%, transparent);
+  }
+  @keyframes mi-fresh-glow {
+    0%   { background-color: rgba(10, 132, 255, 0.12); }
+    100% { background-color: transparent; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mi-row.is-fresh { animation: none; background-color: rgba(10, 132, 255, 0.10); }
+  .mi-row.is-fresh::after { animation: none; opacity: 0; }
+}
+
+.mi-row.is-song:hover { transform: translateY(-1px); }
+.mi-row.is-song:active { transform: translateY(0) scale(0.995); }
+
+@keyframes mi-group-in {
+  from { opacity: 0; transform: translateX(-4px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.mi-group--in { animation: mi-group-in 0.4s ease both; }
+
+/* ---------- 5. 按钮的按压反馈 ---------- */
+.mi-rec,
+.mi-primary,
+.mi-ico,
+.mi-dir,
+.mi-pager button,
+.mi-seg button,
+.mi-cand {
+  transition: transform 0.14s cubic-bezier(0.2, 0.85, 0.25, 1),
+              background 0.16s ease,
+              opacity 0.16s ease,
+              box-shadow 0.16s ease;
+}
+
+.mi-rec:active,
+.mi-primary:not(:disabled):active,
+.mi-ico:active,
+.mi-dir:active,
+.mi-pager button:not(:disabled):active,
+.mi-seg button:active { transform: scale(0.95); }
+
+/* 录音按钮：呼吸 + 点击时的冲击 */
+@keyframes mi-rec-breathe {
+  0%, 100% { box-shadow: 0 2px 8px rgba(10, 132, 255, 0.28); }
+  50%      { box-shadow: 0 3px 14px rgba(10, 132, 255, 0.46); }
+}
+
+/* 音效按钮的「呼吸」原本是 animation 改 box-shadow —— 这是最贵的一种写法：
+   box-shadow 不参与合成层，每帧都要重新光栅化整块按钮，实测常驻 4% CPU。
+   改成一层只动 opacity 的发光片：opacity 走合成器，不碰重绘。 */
+.mi-rec:not(.is-busy)::after {
+  content: ""; position: absolute; inset: -7px; border-radius: 999px;
+  /* 中心全透明，只有外圈发蓝 —— 叠在按钮上也不会把按钮本身洗淡，
+     不需要 z-index（负 z-index 会被父级背景盖住）。 */
+  background: radial-gradient(closest-side, rgba(10, 132, 255, 0) 62%, rgba(10, 132, 255, 0.42) 88%, rgba(10, 132, 255, 0) 100%);
+  pointer-events: none;
+  animation: mi-rec-glow 3.2s ease-in-out infinite;
+  will-change: opacity;
+}
+@keyframes mi-rec-glow {
+  0%, 100% { opacity: 0.45; }
+  50%      { opacity: 1; }
+}
+
+/* ---------- 6. 下载抽屉：从底部推上来，候选行错开 ---------- */
+@keyframes mi-cand-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.mi-cand { animation: mi-cand-in 0.34s cubic-bezier(0.2, 0.85, 0.25, 1) both; }
+.mi-cand:nth-child(1) { animation-delay: 0.02s; }
+.mi-cand:nth-child(2) { animation-delay: 0.06s; }
+.mi-cand:nth-child(3) { animation-delay: 0.10s; }
+.mi-cand:nth-child(4) { animation-delay: 0.14s; }
+.mi-cand:nth-child(5) { animation-delay: 0.18s; }
+
+/* 下载进度条：填的那一截带一层流光 */
+@keyframes mi-flow {
+  from { background-position: 0 0; }
+  to   { background-position: 28px 0; }
+}
+
+.mi-primary[disabled] {
+  background-image: linear-gradient(110deg, #2b93ff 0%, #6fb8ff 38%, #2b93ff 76%);
+  background-size: 28px 100%;
+  animation: mi-flow 0.7s linear infinite;
+}
+
+/* ---------- 7. 空白页那枚音符：轻轻浮 ---------- */
+@keyframes mi-float {
+  0%, 100% { transform: translateY(0); opacity: 0.8; }
+  50%      { transform: translateY(-4px); opacity: 1; }
+}
+
+.mi-blank-mark { animation: mi-float 3.6s ease-in-out infinite; }
+
+/* ---------- 8. 无障碍：尊重「减弱动态」 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .mi-row,
+  .mi-group,
+  .mi-cand,
+  .mi-rec:not(.is-busy),
+  .mi-blank-mark,
+  .mi-primary[disabled] {
+    animation: none !important;
+  }
+  .mi-cloud { transition: none; }
+}
+
+/* ---------- 7. 结封面（cover.js）与「安静重建」 ---------- */
+/* 识别成功时点云塌缩成两团亮核飞进前两个封面槽：画在面板级 overlay 上 */
+.mi-cover-canvas {
+  position: absolute; left: 0; top: 0; z-index: 22; pointer-events: none;
+}
+/* 飞行期间封面槽让位给画布（画布自己画封面），同时压住入场动画。
+ * 只让「结果那几行」（cover.js 打的 is-cover-src）让位 —— 以前是
+ * #mi-base.is-converging .mi-art 全局透明，于是列表里所有封面一起消失再
+ * 出现，观感就是「整个页面弹了一下」而不是「这一首歌弹了一下」。 */
+#mi-base.is-converging .mi-row.is-cover-src { animation: none !important; }
+#mi-base.is-converging .mi-row.is-cover-src .mi-art { opacity: 0; }
+/* 落定之后继续压住入场动画，直到 base 真的换了内容 —— 否则整列文字会闪暗一次 */
+#mi-base.is-converged .mi-row { animation: none !important; }
+/* 「安静重建」：只因为 listening / 提示条变化而重画时，不要让所有行重新入场 */
+#mi-base.no-row-anim .mi-row,
+#mi-base.no-row-anim .mi-group { animation: none !important; }
+/* 删除单条：就地把它压扁，而不是整页重画 */
+.mi-row.is-leaving {
+  transition: height 0.2s ease, opacity 0.16s ease, margin 0.2s ease,
+              padding 0.2s ease !important;
+  pointer-events: none;
+  overflow: hidden;
+}
