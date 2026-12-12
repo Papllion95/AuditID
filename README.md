@@ -12,7 +12,7 @@ macOS 菜单栏 App（`LSUIElement`，不占 Dock）。内置 Node 24 与 ffmpeg
 
 | | |
 |---|---|
-| 版本 | **2.2.1** (build 46) |
+| 版本 | **2.2.7** (build 52) |
 | Bundle ID | `com.papllion95.musicid` |
 | 最低系统 | macOS 14.0 |
 | 架构 | universal (arm64 + x86_64) |
@@ -66,7 +66,7 @@ macOS 菜单栏 App（`LSUIElement`，不占 Dock）。内置 Node 24 与 ffmpeg
 # 2. 构建 .app → build/AuditID.app
 ./make-auralid.sh
 
-# 3. 打 DMG → dist/AuditID-2.2.1-papllion95.dmg
+# 3. 打 DMG → dist/AuditID-2.2.7-papllion95.dmg
 ./make-dmg.sh
 ```
 
