@@ -95,6 +95,9 @@ export function clearCred(dataDir) {
 let activeLogin = null;
 
 export function cancelLogin() {
+  // 扫码面板可能走的是桥接进程（--qr），那条也得一起收掉，
+  // 否则退出登录后还留着一个后台 WebKit 挂着旧账号的 cookie。
+  bridgeKill();
   const current = activeLogin;
   activeLogin = null;
   if (!current) return false;
@@ -167,15 +170,270 @@ export function loginInteractive(timeoutMs = 300000) {
 
 /** 只确认当前凭据还有效，不弹窗。 */
 export async function verifyCred(cred) {
-  if (!cred) return null;
+  const detail = await verifyCredDetail(cred);
+  return detail.status === 'ok' ? detail.cred : null;
+}
+
+/**
+ * 同上，但要分清「票真的死了」和「这次没问成」。
+ *
+ * verifyCred 把两者都压成 null，于是调用方只能二选一：要么把网络抖动
+ * 当成过期（开机断个网就把凭据删了，用户下次得重新扫码），要么永远不清理。
+ * 这个版本把结论分开：
+ *   ok      服务端认了，附带回填后的凭据
+ *   invalid 服务端明确说这个 cookie 不对了（account/profile 都是 null）
+ *   unknown 请求本身失败（断网、超时、接口 5xx）—— 什么都不该做
+ */
+export async function verifyCredDetail(cred) {
+  if (!cred) return { status: 'none' };
   try {
     const payload = await call('/nuser/account/get', {}, cred.cookie);
     const profile = payload && payload.profile;
-    if (!profile || !profile.nickname) return null;
-    return { ...cred, nickname: profile.nickname, userId: profile.userId, vipType: profile.vipType };
+    if (!profile || !profile.nickname) return { status: 'invalid' };
+    return { status: 'ok', cred: { ...cred, nickname: profile.nickname, userId: profile.userId, vipType: profile.vipType } };
   } catch {
-    return null;
+    return { status: 'unknown' };
   }
+}
+
+/* --------------------------------------------------- 扫码登录（App 内自建） */
+
+/**
+ * App 内自助扫码登录 —— 走 bin/ncm-login 的桥接模式（--qr）。
+ *
+ * 为什么不用 node 直接打接口：803 那一包的 MUSIC_U 是 httpOnly cookie，
+ * 只有浏览器的 cookie store 收得到。node 侧读 Set-Cookie 响应头永远拿不到
+ * （实测 801 阶段服务端根本不发 cookie，803 的票也不在响应头里），于是
+ * 每一次真扫码成功都会被判成「没拿到凭据」。helper 里整个流程在 WKWebView
+ * 页面内 fetch，成功后用 httpCookieStore.getAllCookies 取票 —— 同机唯一
+ * 验证过能成功的路径。
+ *
+ * 协议：stdin 一行一个命令（START / POLL <key> / STATUS / QUIT），
+ * stdout 一行一个 JSON 事件（ready / key / wait / scanned / ok / expired /
+ * risk / error）。命令串行发，一条命令对应一个事件，前端不用自己拼状态。
+ */
+
+let bridge = null;
+let bridgeReady = null;
+let bridgePending = null;
+let bridgeQueue = Promise.resolve();
+let bridgeIdleTimer = 0;
+let bridgeWaiter = null;
+
+/** 一条命令一个事件：等下一个事件回来，超时就当失败，别把界面挂在「加载中」。 */
+function bridgeNext(timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      bridgePending = null;
+      reject(new NeteaseError('登录组件没有响应', 504));
+    }, timeoutMs);
+    bridgePending = (event) => {
+      clearTimeout(timer);
+      bridgePending = null;
+      resolve(event);
+    };
+  });
+}
+
+function bridgeKill() {
+  const current = bridge;
+  bridge = null;
+  bridgeReady = null;
+  bridgePending = null;
+  bridgeWaiter = null;
+  if (bridgeIdleTimer) {
+    clearTimeout(bridgeIdleTimer);
+    bridgeIdleTimer = 0;
+  }
+  if (!current) return;
+  try {
+    current.child.stdin.end('QUIT\n');
+  } catch {
+    // 已经退了
+  }
+  try {
+    if (!current.child.killed) current.child.kill('SIGTERM');
+  } catch {
+    // 已经退了
+  }
+}
+
+/** 空闲 15 分钟就把这个隐藏的浏览器壳收掉，别让一个后台 WebKit 进程挂一整天。 */
+function bridgeTouch() {
+  if (bridgeIdleTimer) clearTimeout(bridgeIdleTimer);
+  bridgeIdleTimer = setTimeout(() => bridgeKill(), 15 * 60 * 1000);
+  if (typeof bridgeIdleTimer === 'object' && bridgeIdleTimer.unref) bridgeIdleTimer.unref();
+}
+
+/** 起一个（或复用）桥接进程，等到页面加载完再返回。 */
+function bridgeStart() {
+  if (bridge && bridgeReady) return bridgeReady;
+  if (!existsSync(helperPath)) {
+    return Promise.reject(new NeteaseError('缺少登录组件（bin/ncm-login）'));
+  }
+  const child = spawn(helperPath, ['--qr'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const state = { child };
+  bridge = state;
+  let buffer = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (!line) continue;
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (event.ev === 'ready' && bridgeWaiter) {
+        const done = bridgeWaiter;
+        bridgeWaiter = null;
+        done();
+        continue;
+      }
+      if (bridgePending) bridgePending(event);
+    }
+  });
+  child.on('error', () => {
+    if (bridgeWaiter) {
+      const done = bridgeWaiter;
+      bridgeWaiter = null;
+      done();
+    }
+    if (bridgePending) bridgePending({ ev: 'error', reason: 'spawn-failed', error: '登录组件起不来' });
+  });
+  child.on('exit', () => {
+    if (bridge === state) {
+      bridge = null;
+      bridgeReady = null;
+    }
+    if (bridgePending) bridgePending({ ev: 'error', reason: 'bridge-exit', error: '登录组件意外退出' });
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', () => {});
+
+  bridgeReady = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new NeteaseError('登录组件启动超时', 504)), 20000);
+    bridgeWaiter = () => {
+      clearTimeout(timer);
+      bridgeTouch();
+      resolve(state);
+    };
+  });
+  bridgeReady.catch(() => {
+    bridgeReady = null;
+    bridgeKill();
+  });
+  return bridgeReady;
+}
+
+/** 发一条命令并等它的事件；桥接进程没起来就现起一个。 */
+function bridgeSend(command, timeoutMs = 15000) {
+  const run = async () => {
+    await bridgeStart();
+    bridgeTouch();
+    const child = bridge && bridge.child;
+    if (!child) throw new NeteaseError('登录组件不可用', 503);
+    const waiting = bridgeNext(timeoutMs);
+    child.stdin.write(command + '\n');
+    return waiting;
+  };
+  const result = bridgeQueue.then(run, run);
+  bridgeQueue = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+
+/** 建一个扫码 key，返回 { key, url }；url 就是二维码里要编的那条链接。 */
+export async function qrLoginStart() {
+  const event = await bridgeSend('START', 20000);
+  if (event.ev !== 'key' || !event.key) {
+    throw new NeteaseError(event.error || '拿不到二维码', 502);
+  }
+  return { key: String(event.key), url: String(event.url || 'https://music.163.com/login?codekey=' + event.key) };
+}
+
+/**
+ * 查一次扫码状态。
+ * status: wait 待扫 / scanned 已扫待确认 / ok 成功 / expired 过期 / risk 没拿到凭据
+ * ok 时把凭据一起交回去，由调用方落盘（这里不碰 dataDir，保持这个模块无状态）。
+ */
+export async function qrLoginPoll(key) {
+  // 803 之后 helper 还要等账号态落库（最多 8 次 × ~0.6s），给足时间，
+  // 别在真成功前一刻超时把它判成失败。
+  const event = await bridgeSend('POLL ' + String(key || ''), 45000);
+  const type = String(event.ev || '');
+  if (type === 'ok' && event.cookie && String(event.cookie).includes('MUSIC_U=')) {
+    const base = {
+      cookie: String(event.cookie),
+      userId: Number(event.userId) || 0,
+      nickname: String(event.nickname || ''),
+      vipType: Number(event.vipType) || 0,
+      expiresAt: Number(event.expiresAt) || Date.now() + 180 * 24 * 3600 * 1000,
+    };
+    // 票本身是对的；昵称/VIP 问不到也不算失败，开机那条 session 会补。
+    const verified = await verifyCred(base);
+    return { status: 'ok', cred: verified || base };
+  }
+  if (type === 'scanned') return { status: 'scanned' };
+  if (type === 'expired') return { status: 'expired' };
+  if (type === 'risk' || type === 'error') {
+    return {
+      status: 'risk',
+      detail: {
+        event: type,
+        reason: event.reason || '',
+        error: event.error || '',
+        // 失败时把浏览器壳里实际的 cookie 名字带回来：没有 MUSIC_U 是「票没发」，
+        // 有别的名字是「票改名了」，两种修法完全不同。
+        cookieNames: event.cookieNames || '',
+      },
+    };
+  }
+  return { status: 'wait' };
+}
+
+/**
+ * 问一次「这个浏览器壳里现在是不是已经登录了」。
+ * 已经登录就直接把票交回来 —— 用户以前在这个 App 里登过，就不该再扫一次。
+ */
+export async function qrLoginProfile() {
+  const event = await bridgeSend('PROFILE', 20000);
+  if (event.ev === 'ok' && event.cookie && String(event.cookie).includes('MUSIC_U=')) {
+    const base = {
+      cookie: String(event.cookie),
+      userId: Number(event.userId) || 0,
+      nickname: String(event.nickname || ''),
+      vipType: Number(event.vipType) || 0,
+      expiresAt: Number(event.expiresAt) || Date.now() + 180 * 24 * 3600 * 1000,
+    };
+    const verified = await verifyCred(base);
+    return { status: 'ok', cred: verified || base };
+  }
+  return { status: 'none', detail: { reason: event.reason || '' } };
+}
+
+/** 退出登录：把浏览器壳里的 cookie 一起清掉，否则换号时 PROFILE 还报上一个账号。 */
+export async function qrLoginClear() {
+  try {
+    await bridgeSend('CLEAR', 12000);
+  } catch {
+    // 桥接没起来就没什么可清的
+  }
+  bridgeKill();
+  return true;
+}
+
+/** 关掉桥接进程（退出登录 / 取消 / 进程退出时调用）。 */
+export function cancelLoginBridge() {
+  bridgeKill();
+  return true;
 }
 
 /* ------------------------------------------------------------------ 请求 */

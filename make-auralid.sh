@@ -35,8 +35,8 @@ BID_FROM=com.papllion95.musicid
 BID_TO=com.papllion95.musicid
 DIR_FROM=music-id
 DIR_TO=music-id
-VER=2.2.1
-BUILD=46
+VER=2.2.7
+BUILD=52
 
 # 名字长度必须与 AuditID 完全一致（7 个字符）：二进制里的路径是原地等长替换的，
 # 长一个字节就会把 __TEXT 里的字符串表挤歪，App 直接起不来。

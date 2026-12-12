@@ -23,12 +23,14 @@ import CoreImage
 
 var outPath: String? = nil
 var checkOnly = false
+var bridgeMode = false
 do {
   var i = 1
   let args = CommandLine.arguments
   while i < args.count {
     switch args[i] {
     case "--check": checkOnly = true
+    case "--qr": bridgeMode = true
     case "--out":
       if i + 1 < args.count { outPath = args[i + 1]; i += 1 }
     default: break
@@ -37,7 +39,7 @@ do {
   }
 }
 
-let TIMEOUT_SECONDS: Double = checkOnly ? 12 : 300
+let TIMEOUT_SECONDS: Double = bridgeMode ? 900 : (checkOnly ? 12 : 300)
 
 // ---------------------------------------------------------------- output
 
@@ -51,6 +53,13 @@ func emit(_ payload: [String: Any], _ code: Int32) -> Never {
 
 func fail(_ message: String, _ reason: String, _ code: Int32 = 1) -> Never {
   emit(["ok": false, "reason": reason, "error": message], code)
+}
+
+/// 桥接模式（--qr）用：进程不退出，一行一个 JSON 事件往外写。
+func emitLine(_ payload: [String: Any]) {
+  let data = (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data("{}".utf8)
+  FileHandle.standardOutput.write(data)
+  FileHandle.standardOutput.write(Data("\n".utf8))
 }
 
 // ---------------------------------------------------------------- qr
@@ -93,6 +102,7 @@ final class Login: NSObject, WKNavigationDelegate, NSWindowDelegate {
   var qrShown = false
 
   func start() {
+    if bridgeMode { startBridge(); return }
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .default()
     web = WKWebView(frame: NSRect(x: 0, y: 0, width: 460, height: 620), configuration: config)
@@ -116,6 +126,236 @@ final class Login: NSObject, WKNavigationDelegate, NSWindowDelegate {
     web.load(URLRequest(url: URL(string: "https://music.163.com/")!))
   }
 
+
+  // ------------------------------------------------------------ bridge (--qr)
+
+  /// --qr 模式：窗口隐藏，把登录流程做成一个长驻进程。
+  /// stdin 一行一个命令：START / POLL <key> / STATUS / STOP / QUIT
+  /// stdout 一行一个 JSON 事件：ready / key / scanned / ok / expired / risk / error
+  ///
+  /// 为什么不用 node 直接 fetch：803 那一包的 MUSIC_U 是 httpOnly cookie，
+  /// 只有浏览器的 cookie store 收得到，node 侧读 Set-Cookie 头永远拿不到。
+  var bridgeReady = false
+  var bridgeKey = ""
+  var bridgeWaiting = false
+
+  func startBridge() {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .default()
+    web = WKWebView(frame: NSRect(x: 0, y: 0, width: 460, height: 620), configuration: config)
+    web.navigationDelegate = self
+    web.customUserAgent =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 460, height: 620),
+      styleMask: [.titled, .closable], backing: .buffered, defer: false
+    )
+    window.title = "AuditID · 网易云登录桥"
+    window.contentView = web
+    window.delegate = self
+    // 不放前台：登录界面在 App 自己的面板里，这个窗口只是后台的浏览器壳。
+    window.orderOut(nil)
+
+    deadline = Date().addingTimeInterval(TIMEOUT_SECONDS)
+    web.load(URLRequest(url: URL(string: "https://music.163.com/")!))
+    readCommands()
+  }
+
+  /// 一行一个命令，读到 EOF 就退出（node 侧进程死了没人管这个壳）。
+  func readCommands() {
+    DispatchQueue.global(qos: .userInitiated).async {
+      while let line = readLine(strippingNewline: true) {
+        let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
+        guard let cmd = parts.first.map({ String($0).uppercased() }), !cmd.isEmpty else { continue }
+        let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+        DispatchQueue.main.async { self.handle(cmd, arg) }
+      }
+      DispatchQueue.main.async {
+        self.finished = true
+        exit(0)
+      }
+    }
+  }
+
+  func handle(_ cmd: String, _ arg: String) {
+    guard !finished else { return }
+    switch cmd {
+    case "START":
+      bridgeNewKey()
+    case "POLL":
+      if !arg.isEmpty { bridgeKey = arg }
+      bridgePoll()
+    case "PROFILE":
+      bridgeProfile()
+    case "CLEAR":
+      bridgeClear()
+    case "STATUS":
+      emitLine(["ev": "status", "ready": bridgeReady, "key": bridgeKey])
+    case "STOP", "QUIT":
+      finished = true
+      exit(0)
+    default:
+      emitLine(["ev": "error", "reason": "bad-command", "error": "未知命令 " + cmd])
+    }
+  }
+
+  func bridgeNewKey() {
+    if bridgeWaiting { return }
+    bridgeWaiting = true
+    js("""
+      const r = await fetch('https://music.163.com/api/login/qrcode/unikey?type=1', {credentials:'include'});
+      const j = await r.json();
+      return { code: j.code, key: j.unikey || null };
+    """) { value in
+      self.bridgeWaiting = false
+      guard let dict = value as? [String: Any], let fresh = dict["key"] as? String, !fresh.isEmpty else {
+        emitLine(["ev": "error", "reason": "unikey-failed", "error": "拿不到登录二维码"])
+        return
+      }
+      self.bridgeKey = fresh
+      emitLine(["ev": "key", "key": fresh, "url": "https://music.163.com/login?codekey=\(fresh)"])
+    }
+  }
+
+  func bridgePoll() {
+    guard !bridgeKey.isEmpty, !bridgeWaiting else { return }
+    bridgeWaiting = true
+    let key = bridgeKey
+    js("""
+      const r = await fetch('https://music.163.com/api/login/qrcode/client/login?key=\(key)&type=1', {credentials:'include'});
+      const t = await r.text();
+      let j = null; try { j = JSON.parse(t) } catch (e) {}
+      return { code: j ? j.code : -1 };
+    """) { value in
+      self.bridgeWaiting = false
+      guard let dict = value as? [String: Any] else {
+        emitLine(["ev": "error", "reason": "poll-failed", "error": "扫码状态查不到"])
+        return
+      }
+      let code = (dict["code"] as? Int) ?? -1
+      switch code {
+      case 801:
+        emitLine(["ev": "wait", "key": key])
+      case 802:
+        emitLine(["ev": "scanned", "key": key])
+      case 803:
+        // 一条 POLL 只回一个事件：等 dump 出结果再报，前端不用自己拼状态。
+        self.bridgeDump(attempt: 0)
+      case 800:
+        emitLine(["ev": "expired", "key": key])
+      case 8821:
+        emitLine(["ev": "risk", "key": key])
+      default:
+        emitLine(["ev": "wait", "key": key, "code": code])
+      }
+    }
+  }
+
+  /// 退出登录时把浏览器壳里的 cookie 一起清掉 —— 不清的话换号扫码前
+  /// PROFILE 还会报上一个账号，用户会以为没退成功。
+  func bridgeClear() {
+    let store = web.configuration.websiteDataStore
+    store.httpCookieStore.getAllCookies { cookies in
+      for cookie in cookies where cookie.domain.contains("163.com") {
+        store.httpCookieStore.delete(cookie)
+      }
+      store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                       modifiedSince: Date(timeIntervalSince1970: 0)) {
+        emitLine(["ev": "cleared"])
+      }
+    }
+  }
+
+  /// 问一次「现在这个浏览器壳里是不是已经登录了」。已经登录就直接把票交回去，
+  /// 省掉一次多余的扫码；也用来给 node 侧验证 cookie store 这条路是通的。
+  func bridgeProfile() {
+    if bridgeWaiting { return }
+    bridgeWaiting = true
+    js("""
+      const r = await fetch('https://music.163.com/api/nuser/account/get', {credentials:'include'});
+      const j = await r.json();
+      return { code: j.code, nick: (j.profile && j.profile.nickname) || null,
+               vip: (j.profile && j.profile.vipType) || 0,
+               uid: (j.profile && j.profile.userId) || 0 };
+    """) { value in
+      self.bridgeWaiting = false
+      let dict = value as? [String: Any]
+      let nick = (dict?["nick"] as? String) ?? ""
+      if nick.isEmpty {
+        emitLine(["ev": "nologin"])
+        return
+      }
+      self.web.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+        guard let musicU = cookies.first(where: { $0.name == "MUSIC_U" && $0.domain.contains("163.com") }) else {
+          emitLine(["ev": "nologin", "reason": "no-cookie"])
+          return
+        }
+        let expires = musicU.expiresDate
+        emitLine([
+          "ev": "ok",
+          "cookie": "MUSIC_U=" + musicU.value,
+          "userId": (dict?["uid"] as? Int) ?? 0,
+          "nickname": nick,
+          "vipType": (dict?["vip"] as? Int) ?? 0,
+          "expiresAt": expires.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0,
+          "cookieLength": musicU.value.count,
+        ])
+      }
+    }
+  }
+
+  /// 803 之后账号态要一两百毫秒才落库，等一下再导出，否则拿不到 MUSIC_U。
+  func bridgeDump(attempt: Int) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+      self.js("""
+        const r = await fetch('https://music.163.com/api/nuser/account/get', {credentials:'include'});
+        const j = await r.json();
+        return { code: j.code, nick: (j.profile && j.profile.nickname) || null,
+                 vip: (j.profile && j.profile.vipType) || 0,
+                 uid: (j.profile && j.profile.userId) || 0 };
+      """) { value in
+        let dict = value as? [String: Any]
+        let nick = (dict?["nick"] as? String) ?? ""
+        self.web.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+          let musicU = cookies.first(where: { $0.name == "MUSIC_U" && $0.domain.contains("163.com") })
+          if let musicU = musicU, !musicU.value.isEmpty {
+            let expires = musicU.expiresDate
+            emitLine([
+              "ev": "ok",
+              "key": self.bridgeKey,
+              "cookie": "MUSIC_U=" + musicU.value,
+              "userId": (dict?["uid"] as? Int) ?? 0,
+              "nickname": nick,
+              "vipType": (dict?["vip"] as? Int) ?? 0,
+              "expiresAt": expires.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0,
+              "cookieLength": musicU.value.count,
+            ])
+            return
+          }
+          // 票还没落库就再等等；真拿不到才报错，别把「慢」当「失败」。
+          // 15 次 × (0.4s 间隔 + 一次 fetch) ≈ 8 秒，仍远小于 node 侧 45 秒的 POLL 超时。
+          if attempt >= 15 {
+            // 报错时把 store 里实际有什么 cookie 一起带回去：下次再失败，
+            // 一眼就能看出是「票根本没发」还是「票叫别的名字」。
+            self.web.configuration.websiteDataStore.httpCookieStore.getAllCookies { all in
+              let names = all.filter { $0.domain.contains("163.com") }.map { $0.name }.sorted().joined(separator: ",")
+              emitLine([
+                "ev": "error",
+                "reason": "no-cookie",
+                "error": "没拿到登录凭据，请重试",
+                "nickname": nick,
+                "cookieNames": names,
+              ])
+            }
+          } else {
+            self.bridgeDump(attempt: attempt + 1)
+          }
+        }
+      }
+    }
+  }
+
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if !finished { finished = true; emit(["ok": false, "reason": "cancelled"], 2) }
     return true
@@ -131,6 +371,13 @@ final class Login: NSObject, WKNavigationDelegate, NSWindowDelegate {
   }
 
   func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
+    if bridgeMode {
+      if !bridgeReady {
+        bridgeReady = true
+        emitLine(["ev": "ready", "page": w.url?.absoluteString ?? ""])
+      }
+      return
+    }
     guard timer == nil else { return }
     if checkOnly {
       // Give the page a moment to restore the session before asking.
@@ -281,10 +528,13 @@ final class Login: NSObject, WKNavigationDelegate, NSWindowDelegate {
 // ---------------------------------------------------------------- run
 
 let app = NSApplication.shared
-app.setActivationPolicy(.regular)
+// 桥接模式藏在后台跑，不抢 Dock 图标也不抢焦点。
+app.setActivationPolicy(bridgeMode ? .accessory : .regular)
 let controller = Login()
 controller.start()
-DispatchQueue.main.asyncAfter(deadline: .now() + TIMEOUT_SECONDS + 2) {
-  if !controller.finished { fail("登录超时", "timeout") }
+if !bridgeMode {
+  DispatchQueue.main.asyncAfter(deadline: .now() + TIMEOUT_SECONDS + 2) {
+    if !controller.finished { fail("登录超时", "timeout") }
+  }
 }
 app.run()

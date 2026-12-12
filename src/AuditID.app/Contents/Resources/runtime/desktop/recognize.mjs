@@ -463,8 +463,12 @@ async function ncmQuery(samples, duration) {
           netease_id: song.id ? String(song.id) : "",
           album: String((song.album && song.album.name) || ""),
           duration_ms: Number(song.duration) || 0,
-          // 识别到的播放位置（秒），前端从该位置起播而不是从头。
-          startTime: Number(verdict.top && verdict.top.startTime) || 0,
+          // 识别到的播放位置。接口给的是【毫秒】（实测 26440 = 26.4 秒），
+          // 以前原样当秒传下去，前端 audio.currentTime = 26440 被夹到
+          // duration-0.25，表现就是「一点播放直接跳到最后」。
+          // 这里统一换算成秒；前端目前也不再 seek，永远从头放，保留这个
+          // 字段只为「识别到第几秒」这类信息将来还能用。
+          startTime: Math.round((Number(verdict.top && verdict.top.startTime) || 0) / 1000),
           source: "netease",
         },
       };

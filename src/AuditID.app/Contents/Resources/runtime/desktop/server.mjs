@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { encode as encodeQr } from '../lib/qr.js';
 import { createMusicIdService } from '../lib/service.js';
 import {
   chooseSavePath,
@@ -39,10 +40,15 @@ import {
   findLyrics,
   findMatch as neteaseFindMatch,
   lyrics as neteaseLyrics,
+  qrLoginPoll,
+  qrLoginStart,
+  qrLoginProfile,
+  qrLoginClear,
   readCred,
   resolveUrl as neteaseResolveUrl,
   search as neteaseSearch,
   verifyCred,
+  verifyCredDetail,
   writeCred,
 } from '../lib/netease.js';
 
@@ -296,6 +302,110 @@ async function tryNeteaseDownload(songId, target, prefer) {
   }
 }
 
+/**
+ * 试听用的「网易云正版优先」通道。
+ *
+ * 识别结果本来就带 netease_id，可 /api/preview 以前完全不看它，一律去聚合站
+ * 拿翻唱 —— 用户识别出周杰伦的《晴天》，听到的是别人的女声治愈版。这里把
+ * 网易云接成「0 号音源」：解析得出直链就放正版，解析不出来就当场认输，
+ * 由前端顺延到 1 号（聚合站）那一条，不弹错、不拖时间。
+ *
+ * 两个缓存各管一件事：
+ *  · nmePreviewCache 管「这首歌在网易云是哪一条」，30 分钟内不再搜第二次；
+ *  · nmeUrlCache 管「这条直链还能用多久」，直链 20 分钟过期，提前 90 秒丢弃。
+ * 分开是因为前者稳定、后者短命，混在一起会让上一首/下一首每按一次都重搜。
+ */
+const nmePreviewCache = new Map();
+const nmeUrlCache = new Map();
+const NME_PREVIEW_TTL = 30 * 60 * 1000;
+
+function nmePreviewKey(title, artist) {
+  return normalizeTitle(title) + '|' + normalizeTitle(artist);
+}
+
+/** 这首歌在网易云是哪一条。返回 {id,title,artist,album,cover,duration} 或 {id:''}。 */
+async function neteasePreviewLookup(body, prefer) {
+  const key = nmePreviewKey(body.title, body.artist);
+  const rawId = String(body.neteaseId ?? '').trim();
+  // 识别结果自带 id：直接认，省掉一次搜索，也绕开「同歌名不同录音」的歧义。
+  // 这一步必须排在缓存前面 —— 缓存键是歌名+艺人，一首歌的翻唱和原唱会撞在
+  // 同一个键上，先读缓存的话用户点开的是识别到的那一条，放的却是别人的。
+  if (/^\d+$/.test(rawId)) {
+    const hit = {
+      at: Date.now(),
+      id: rawId,
+      title: String(body.title || ''),
+      artist: String(body.artist || ''),
+      album: '',
+      cover: String(body.cover || ''),
+      duration: Number(body.duration) || 0,
+    };
+    nmePreviewCache.set(key, hit);
+    return hit;
+  }
+  const cached = nmePreviewCache.get(key);
+  if (cached && Date.now() - cached.at < NME_PREVIEW_TTL) return cached;
+  const cred = neteaseCred();
+  if (!cred) {
+    const miss = { at: Date.now(), id: '' };
+    nmePreviewCache.set(key, miss);
+    return miss;
+  }
+  try {
+    // duration 从识别结果来，单位是毫秒（audd 的 duration_ms）。曾经在这里
+    // 又乘了一次 1000，匹配打分的时长差直接错到天上，回查永远判不中。
+    const match = await neteaseFindMatch(
+      { title: body.title, artist: body.artist, duration: Math.round(Number(body.duration) || 0) },
+      { cred, prefer },
+    );
+    if (match && match.id && !match.blocked) {
+      const hit = {
+        at: Date.now(),
+        id: match.id,
+        title: match.title || body.title || '',
+        artist: match.artist || body.artist || '',
+        album: match.album || '',
+        cover: match.cover || '',
+        duration: Number(match.duration) || 0,
+      };
+      nmePreviewCache.set(key, hit);
+      return hit;
+    }
+    if (match && match.blocked) traceNetease('preview lookup blocked: ' + (match.reason || match.blocked));
+  } catch (error) {
+    traceNetease('preview lookup failed: ' + (error?.message ?? error));
+  }
+  // 查不到也要记一笔：否则用户每按一次下一首就重搜一次网易云。
+  const miss = { at: Date.now(), id: '' };
+  nmePreviewCache.set(key, miss);
+  return miss;
+}
+
+/** 解析这条网易云歌曲的试听直链。失败是常态（版权/会员），所以只回原因不抛。 */
+async function neteasePreviewPlay(id, prefer) {
+  const cred = neteaseCred();
+  if (!cred) return { ok: false, reason: '没有登录网易云' };
+  const cacheKey = id + '|' + prefer;
+  const cached = nmeUrlCache.get(cacheKey);
+  if (cached && Date.now() < cached.until) return { ok: true, info: cached.info };
+  try {
+    const info = await neteaseResolveUrl(id, { cred, prefer });
+    if (!info || !info.url) return { ok: false, reason: '网易云没有返回可播放地址' };
+    // 网易云给的是 http 直链（m801.music.126.net）。App 里的 WKWebView 没有配
+    // ATS 例外，http 音源会被系统直接拦下来 —— 用户看到的就是「识别成功了、
+    // 进度条一动不动、一点声音没有」。同一条链接的 https 端口实测可用
+    // （HTTP/2 206、content-type: audio/mpeg），所以在这里统一升级，缓存里
+    // 存的也是升级后的地址，下一首/上一首复用时不会又退回 http。
+    if (/^http:\/\//i.test(info.url)) info.url = info.url.replace(/^http:\/\//i, 'https://');
+    if (!isPublicUrl(info.url)) return { ok: false, reason: '网易云返回的地址不可用' };
+    const life = Math.max(60, (Number(info.expiresIn) || 1200) - 90) * 1000;
+    nmeUrlCache.set(cacheKey, { at: Date.now(), until: Date.now() + life, info });
+    return { ok: true, info };
+  } catch (error) {
+    return { ok: false, reason: error?.message ?? String(error) };
+  }
+}
+
 const routes = {
   'GET /api/state': async () => ({
     ok: true,
@@ -303,6 +413,43 @@ const routes = {
     ...service.state(),
     netease: neteasePublicState(),
   }),
+  // 扫码登录（App 内面板版）：建 key + 出二维码矩阵。
+  // 二维码在后端编，前端只管画 —— runtime 里没有 node_modules，
+  // 而前端也不该为了画一个码再 vendor 一套编码器。
+  'POST /api/netease/qr/start': async () => {
+    try {
+      // 先问一句「这个壳里是不是已经登录了」：以前在这个 App 里登过的人
+      // 不该再扫一次码 —— 桥接进程的 cookie store 是持久的，票还在。
+      const known = await qrLoginProfile();
+      if (known.status === 'ok' && known.cred) {
+        writeCred(dataDir, known.cred);
+        credCache = known.cred;
+        return { ok: true, loggedIn: true, netease: neteasePublicState() };
+      }
+      const { key, url } = await qrLoginStart();
+      const qr = encodeQr(url);
+      return { ok: true, key, url, qr };
+    } catch (error) {
+      return { ok: false, error: error?.message ?? String(error) };
+    }
+  },
+  // 轮询扫码状态。ok 时落盘并热更新 credCache —— 不用重启 App 就能用会员曲。
+  'POST /api/netease/qr/poll': async (body) => {
+    const key = String(body.key ?? '').trim();
+    if (!key) return { ok: false, error: '缺少扫码 key', status: 'wait' };
+    try {
+      // 票由 WKWebView 的 cookie store 收下再交回来（803 的 MUSIC_U 是 httpOnly，
+      // node 侧读 Set-Cookie 头永远拿不到）。risk 只在桥接进程真出错时出现。
+      const result = await qrLoginPoll(key);
+      if (result.status === 'ok' && result.cred) {
+        writeCred(dataDir, result.cred);
+        credCache = result.cred;
+      }
+      return { ok: true, status: result.status, detail: result.detail, netease: neteasePublicState() };
+    } catch (error) {
+      return { ok: false, status: 'error', error: error?.message ?? String(error) };
+    }
+  },
   // 取消扫码登录：helper 是我们自己 spawn 的子进程，只有这个进程能把它收走。
   // 少了这条路由，用户关了扫码窗之后面板会一直停在「登录中…」直到 5 分钟超时。
   'POST /api/netease/login/cancel': async () => ({
@@ -326,20 +473,27 @@ const routes = {
   'POST /api/netease/logout': async () => {
     clearCred(dataDir);
     credCache = null;
+    // 浏览器壳里那套 cookie 也得清，否则下次 PROFILE 还会把上一个账号捞回来。
+    await qrLoginClear();
     return { ok: true, netease: neteasePublicState() };
   },
   'POST /api/netease/session': async () => {
     // 面板打开时探一次，凭据过期能立刻反映到 UI 上。
+    // 只认「服务端明确说这票不对」才算过期：断网/超时是 unknown，
+    // 那种情况下删凭据等于让用户为一次网络抖动重新扫码。
     const current = neteaseCred();
     if (!current) return { ok: true, netease: neteasePublicState() };
-    const verified = await verifyCred(current);
-    if (!verified) {
+    const detail = await verifyCredDetail(current);
+    if (detail.status === 'invalid') {
       clearCred(dataDir);
       credCache = null;
       return { ok: true, expired: true, netease: neteasePublicState() };
     }
-    writeCred(dataDir, verified);
-    credCache = verified;
+    if (detail.status === 'unknown') {
+      return { ok: true, offline: true, netease: neteasePublicState() };
+    }
+    writeCred(dataDir, detail.cred);
+    credCache = detail.cred;
     return { ok: true, netease: neteasePublicState() };
   },
   'POST /api/netease/search': async (body) => {
@@ -460,7 +614,9 @@ const routes = {
   'GET /api/permission': async () => {
     try {
       const next = await service.checkPermission();
-      return { ok: true, permission: next.permission, state: next };
+      // 必须带上 netease：面板把这条响应当成一份新的 state 直接替换（pickState），
+      // 少一个字段就等于「网易云登录态丢了」—— 底部那行登录入口会自己消失。
+      return { ok: true, permission: next.permission, state: { ...next, netease: neteasePublicState() } };
     } catch (error) {
       return { ok: false, error: error?.message ?? String(error), permission: null };
     }
@@ -560,6 +716,23 @@ const routes = {
   'POST /api/preview': async (body) => {
     try {
       if (!body.title) throw new DownloadError('缺少歌名');
+      const prefer = body.format === 'mp3' ? 'mp3' : 'lossless';
+      const wanted = Number(body.index);
+      const at = Number.isInteger(wanted) && wanted >= 0 ? wanted : 0;
+      // 音源是一张「有序清单」，不是「聚合站的第 N 个版本」：
+      //   0 号 = 网易云正版（识别结果带 netease_id、或回查得到时才占这一位）
+      //   1..n = 聚合站的各个录音版本
+      // 上一首/下一首就是在这张清单上 ±1，用户按一下听到的确实是「换了个源」。
+      // 网易云那一路必须和聚合站并行发出：网易云解析常常 0.3s 就有结论，
+      // 聚合站要 0.7-2.6s；串行的话网易云失败会把等待时间白白叠上去，
+      // 而「等太久没声音」正是用户以为卡死的直接原因。
+      const nmePromise = (async () => {
+        const look = await neteasePreviewLookup(body, prefer);
+        if (!look.id) return { ok: false, reason: 'no-source', look };
+        const play = await neteasePreviewPlay(look.id, prefer);
+        if (!play.ok) return { ok: false, reason: play.reason, look };
+        return { ok: true, look, info: play.info };
+      })().catch((error) => ({ ok: false, reason: error?.message ?? String(error), look: { id: '' } }));
       let found = await searchSong({ title: body.title, artist: body.artist });
       // 「歌名 + 艺人」这个关键词组合在这个聚合站上是会搜空的（实测「晴天 周杰伦」
       // 返回 0 条，「晴天」返回 8 条）—— 它的搜索不认艺人字段，反倒被那个词拖累。
@@ -589,30 +762,84 @@ const routes = {
         .sort((a, b) => (a.rank - b.rank) || (a.i - b.i))
         .map((item) => item.entry);
       const all = dedupeMatches(scored);
-      if (all.length === 0) {
+      // 副歌剪辑 / 试听片段会混进候选表：实测同一首《起风了》里有 138 秒和
+      // 149 秒的两条，歌名艺人全对，点下去才发现只有半首。用户按「下一个
+      // 音源」最不想撞上的就是这种东西 —— 而它正好夹在真·录音版中间。
+      // 识别结果带了总时长，就拿它当尺子：短于一半的不算一条「源」。
+      // 没有时长信息（手动搜的歌、老记录）时不过滤，宁可多留也不误杀。
+      const wantMs = Number(body.duration) || 0;
+      const usable = wantMs > 0
+        ? all.filter((entry) => {
+            const secs = Number(entry.duration) || 0;
+            return !(secs > 0) || secs >= (wantMs / 1000) * 0.5;
+          })
+        : all;
+      // 等网易云那一路的结论。它和上面的聚合站搜索是并行跑的，所以这里
+      // 通常已经就绪；真没就绪也只是再等它自己那点时间。
+      const nme = await nmePromise;
+      if (nme && !nme.ok) traceNetease('preview netease skip: ' + (nme.reason || ''));
+      // 有正版才占 0 号位；没有就整张清单从聚合站开始，序号不会错位。
+      const lead = nme && nme.ok ? 1 : 0;
+      // noSource：这张清单里一条网易云正版都没有。前端据此在副标题里
+      // 把「这一首没有正版」说清楚，而不是让用户以为网易云那边还有没试到的源。
+      const noSource = !lead;
+      const count = usable.length + lead;
+      if (count === 0) {
         return { ok: false, reason: 'empty', error: '暂无版权或暂无资源', detail: '站内没有搜到这首歌。' };
       }
-      const count = all.length;
-      const wanted = Number(body.index);
-      const at = Number.isInteger(wanted) && wanted >= 0 ? wanted : 0;
-      // 越过最后一版：前端据此绕回第 0 版，不用猜总数。
+      // 越过最后一条：前端据此绕回第 0 条，不用猜总数。
       if (at >= count) {
-        return { ok: false, reason: 'out-of-range', versionCount: count, versionIndex: at, error: '没有更多版本了' };
+        return { ok: false, reason: 'out-of-range', versionCount: count, versionIndex: at, noSource, error: '没有更多音源了' };
+      }
+      // 0 号位 = 网易云正版。它和聚合站那条走同一套返回字段，前端不需要
+      // 为「正版」单开一条分支，只是多拿一个 source 用来写副标题。
+      if (lead && at === 0) {
+        // duration 两个来源单位不同：网易云是毫秒，聚合站是秒。统一成秒，
+        // 否则播放条的「总时长」会显示成 325:868 这种鬼东西。
+        const ms = Number(nme.look.duration) || Number(body.duration) || 0;
+        const secs = ms > 1000 ? Math.round(ms / 1000) : Math.round(ms);
+        return {
+          ok: true,
+          url: nme.info.url,
+          format: nme.info.type === 'flac' ? 'flac' : 'mp3',
+          source: 'netease',
+          title: nme.look.title || body.title,
+          artist: nme.look.artist || body.artist || '',
+          album: nme.look.album || '',
+          duration: secs,
+          cover: nme.look.cover || body.cover || '',
+          requestedTitle: body.title,
+          versionIndex: 0,
+          versionCount: count,
+          mismatch: false,
+          note: '网易云原曲',
+        };
       }
       // 只试这一条。不要「顺便帮你挑个能播的」——那样报回去的 versionIndex
-      // 和真正在放的版本对不上，用户按「下一版」会跳过中间几版。
-      const playable = await resolvePlayable([all[at]]);
+      // 和真正在放的版本对不上，用户按「下一首」会跳过中间几条。
+      const pick = usable[at - lead];
+      const playable = await resolvePlayable([pick]);
       if (!playable) {
-        return { ok: false, reason: 'unavailable', error: '暂无版权或暂无资源', detail: '搜到了同名歌曲，但站内没有可播放的音源。' };
+        // 这一条没音源：把总数带回去，前端据此顺延到下一条，
+        // 而不是整条播放条消失再让用户自己再按一次。
+        return {
+          ok: false,
+          reason: 'unavailable',
+          versionCount: count,
+          versionIndex: at,
+          noSource,
+          error: '暂无版权或暂无资源',
+          detail: '搜到了同名歌曲，但站内没有可播放的音源。',
+        };
       }
       if (!isPublicUrl(playable.url)) throw new DownloadError('试听地址不可用');
       const mismatch = !sameSong(body.title, playable.match.title);
-      // 回给前端「你在第几版」：上一首/下一首按这个计数走，用户能知道自己
-      // 听到的是 8 个版本里的第 3 个。
+      // 回给前端「你在第几条音源」：上一首/下一首按这个计数走。
       return {
         ok: true,
         url: playable.url,
         format: playable.format,
+        source: playable.match.platform || 'aggregate',
         title: playable.match.title,
         artist: playable.match.artist,
         album: playable.match.album || '',
@@ -621,6 +848,7 @@ const routes = {
         requestedTitle: body.title,
         versionIndex: at,
         versionCount: count,
+        noSource,
         mismatch,
         note: mismatch ? '这是站内最接近的版本，和识别结果可能不完全一致' : '第三方音源，可能与识别结果略有出入',
       };
@@ -843,7 +1071,12 @@ const server = createServer(async (req, res) => {
   // 在手机/浏览器上点确认。以前这两条也吃 30 秒的空闲超时 —— 大文件下到一半
   // 连接被自己掐掉，前端只有「下载中…」永不结束（实测 59.7 MB 的文件早就
   // 落盘了，请求还挂着）。短请求仍然保持 30 秒，免得面板关掉后留一堆死连接。
-  const slow = key === 'POST /api/download' || key === 'POST /api/netease/login';
+  // 扫码这两条也算长活：POLL 在 803 之后要等浏览器壳把账号态落库（最多约 8 秒），
+  // 加起来可能超过 30 秒的空闲线；被自己的超时掐掉，前端只会看到「连不上网易云」。
+  const slow = key === 'POST /api/download'
+    || key === 'POST /api/netease/login'
+    || key === 'POST /api/netease/qr/poll'
+    || key === 'POST /api/netease/qr/start';
   req.setTimeout(slow ? 10 * 60_000 : 30_000, () => { try { req.destroy(); } catch { /* 已断开 */ } });
   res.setTimeout(slow ? 10 * 60_000 : 30_000, () => { try { res.destroy(); } catch { /* 已断开 */ } });
   const handler = routes[key];

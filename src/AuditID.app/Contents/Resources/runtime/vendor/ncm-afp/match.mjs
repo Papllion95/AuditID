@@ -80,6 +80,7 @@ process.stdout.write(JSON.stringify({
   album: song.album?.name || '',
   cover: song.album?.picUrl || '',
   url: song.id ? `https://music.163.com/song?id=${song.id}` : '',
-  startTime: Number(top.startTime) || 0,
+  // 毫秒 → 秒，和 recognize.mjs 保持一致（见那里的说明）。
+  startTime: Math.round((Number(top.startTime) || 0) / 1000),
   durationSec: duration,
 }) + '\n');

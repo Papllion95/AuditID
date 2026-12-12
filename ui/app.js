@@ -46,6 +46,12 @@ const LISTEN_TIP = '正在识别声源';
     volume: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 9.6h3.2L12 6.4v11.2l-4.2-3.2H4.6z"/><path d="M15.6 9.4a3.6 3.6 0 0 1 0 5.2M18 7a7.2 7.2 0 0 1 0 10"/></svg>`,
     mute: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 9.6h3.2L12 6.4v11.2l-4.2-3.2H4.6z"/><path d="M16 9.6l5 4.8M21 9.6l-5 4.8"/></svg>`,
     cloud: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.4 18.2h9.3a3.6 3.6 0 0 0 .5-7.2 5.1 5.1 0 0 0-9.7-1.4 3.9 3.9 0 0 0-.1 8.6Z"/></svg>`,
+    // 刷新/换一张：二维码过期后唯一的补救动作，箭头要闭合才读得出「重来」。
+    refresh: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.6 12a7.6 7.6 0 1 1-2.3-5.4"/><path d="M19.9 4.6v4.4h-4.4"/></svg>`,
+    // 复制：两张纸叠在一起，是剪贴板这套里最通用的一版。
+    copy: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8.6" y="8.6" width="11" height="11" rx="2.2"/><path d="M15.4 5.4H6.6a2.2 2.2 0 0 0-2.2 2.2v8.8"/></svg>`,
+    // 扫码框：四角 + 中间一条扫描线，比一个完整方框更明确是「扫码」而不是「裁剪」。
+    scan: (s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9V6.6a2.1 2.1 0 0 1 2.1-2.1H9M15 4.5h2.4a2.1 2.1 0 0 1 2.1 2.1V9M19.5 15v2.4a2.1 2.1 0 0 1-2.1 2.1H15M9 19.5H6.6a2.1 2.1 0 0 1-2.1-2.1V15M4.5 12h15"/></svg>`,
   };
 
   const root = document.getElementById('root');
@@ -344,7 +350,12 @@ const LISTEN_TIP = '正在识别声源';
             view.autoLyricsTimer = 0;
             // 用户已经打断过（关歌词 / 开下载页 / 换歌）就不再弹。
             if (view.lyrics || view.download || !view.state) return;
-            openLyrics(row, { autoplay: false });
+            // 自动摊开要连声音一起起：以前这里传 autoplay:false，理由是
+            // 「房间里本来就在放，再叠一层试听就是两首歌一起响」。但实际用起来
+            // 用户看到的是「识别成功了、面板也弹了，就是没声音」，以为软件坏了。
+            // 现在的取舍是：识别到就放。上一首还在响的话，openLyrics → playSong
+            // 会走同一条播放通道（audio 是单例），旧的那首自然被换掉，不会叠音。
+            openLyrics(row);
           }, 1000);
         }
       };
@@ -388,11 +399,14 @@ const LISTEN_TIP = '正在识别声源';
     player: null,
     playing: false,
     progress: 0,
-    // 识别到的播放位置（秒）。点播放时从这首歌的这里起播，而不是从头。
-    // 换版本也沿用同一个位置：用户对比同名版本时，从同一处听才公平。
-    startAt: 0,
-    // 音源还在加载 metadata，等 loadedmetadata 再真正 seek 到 startAt。
-    pendingSeek: 0,
+    // 起播位置恒为 0。
+    // 以前这里记着「识别到的那一处」，metadata 一到就 seek 过去，理由是
+    // 「歌放到一半才认出来，从头放就丢了上下文」。两个问题：
+    //   ① 识别接口给的 startTime 单位是毫秒（26440 = 26.4 秒），原样当秒
+    //      塞进 audio.currentTime，被浏览器夹到 duration-0.25 —— 用户看到
+    //      的就是「一点播放，进度条直接到底」；
+    //   ② 就算单位对了，用户要的也是从头听。
+    // 所以整套 seek 机制删掉：任何一次起播都从 0 开始。
     // 播放请求的「代数」。每次点播放/试听都 +1，异步结果回来时对不上就整包丢弃。
     // 以前没有这个：连点两行，先发的请求后返回，界面歌名和声音就对不上了。
     playSeq: 0,
@@ -401,6 +415,11 @@ const LISTEN_TIP = '正在识别声源';
     // 识别成功后 1 秒自动摊开歌词的那个定时器。以前句柄没保存，
     // 用户在这 1 秒内按 Esc 关掉歌词，它会自己又弹回来。
     autoLyricsTimer: 0,
+    // 解析中把文案升级成「还在加载…」的定时器；换歌/换源就作废。
+    loadHintTimer: 0,
+    // 音源链接失效后自动顺延下一条的计数：{ key: '歌名|艺人', n }。
+    // 按歌归零，同一首最多顺延 versionCount 次，避免整张清单都失效时打转。
+    errSkip: null,
     downloadSeq: 0,
     listenSeq: 0,
     toast: '',
@@ -411,7 +430,10 @@ const LISTEN_TIP = '正在识别声源';
     // 下载页里正在试听的候选序号；和 view.player 共用同一个 <audio>，
     // 关掉面板后底部播放条会接着放，不打断。
     candPlaying: -1,
-    ncmBusy: false,
+    // 网易云扫码登录浮层的状态；null = 没打开。
+    // { key, url, qr, status, error } —— key 是这一张码在网易云那边的 id，
+    // 轮询结果对不上就整包丢弃（用户中途点了「换个二维码」）。
+    ncmLogin: null,
     // 列表检索：记录攒到一两百条之后，找一首刚才听到的歌只能靠眼睛扫。
     search: '',
     // 后端说「在听」时用的短周期看门狗计时器 id（0 = 没在跑）。
@@ -470,6 +492,10 @@ const LISTEN_TIP = '正在识别声源';
     // 用户看到的是"下载超时"，而服务端其实还在写 —— 两边必须对齐。
     if (path === '/api/download') timeout = 600000;
     else if (path.indexOf('/api/netease/login') === 0) timeout = 320000;
+  // 扫码走的是 WKWebView 桥接进程：803 之后它还要等账号态落库才回话，
+  // 按 15 秒默认值掐会正好卡在「已经扫成功」的那一刻。
+  else if (path === '/api/netease/qr/poll') timeout = 50000;
+  else if (path === '/api/netease/qr/start') timeout = 30000;
     else if (path === '/api/preview' || path === '/api/lyrics' || path === '/api/search') timeout = 25000;
     // 识别本身就要跑满 LISTEN_SECONDS（15 秒，服务端还允许钳到 20 秒）。
     // 用 15 秒的默认超时去等一个必然 15 秒的活，稍慢一点本地就先放弃了：
@@ -864,6 +890,10 @@ const LISTEN_TIP = '正在识别声源';
   let sheetEl = null;
   let sheetSig = '';
   let sheetClosing = false;
+  // 扫码登录浮层：节点、状态指纹（避免每次 render 都重建二维码）、轮询句柄。
+  let ncmQrEl = null;
+  let ncmQrCodeSig = '';
+  let ncmQrTimer = 0;
 
   function buildSheet() {
     const scrim = document.createElement('div');
@@ -1152,10 +1182,12 @@ const LISTEN_TIP = '正在识别声源';
         '<div class="mi-art" data-art data-act="lyrics-open" title="看歌词">' + ICON.note(15) + '</div>' +
         '<div class="mi-player-txt" data-act="lyrics-open" title="看歌词"><div class="mi-player-title" data-title></div><div class="mi-player-sub" data-sub></div></div>' +
         '<div class="mi-p-acts">' +
-          // 上一首/下一首 = 在这首歌的候选版本间切换（不是换歌）。
-          '<button class="mi-p-side" data-act="prev-song" title="上一版" aria-label="上一个版本">' + ICON.skipPrev(15) + '</button>' +
+          // 上一首/下一首 = 换「这首歌的另一个音源」（不是换歌，也不是换版本号）：
+          // 0 号是网易云原曲，后面依次是聚合站上的其它录音。用户听到不对按一下，
+          // 换的是"从哪儿放的"，不是"跳到列表里另一首"。
+          '<button class="mi-p-side" data-act="prev-song" title="上一个音源" aria-label="上一个音源">' + ICON.skipPrev(15) + '</button>' +
           '<button class="mi-p-play" data-act="toggle-play" data-toggle title="播放" aria-label="播放">' + ICON.play(18) + '</button>' +
-          '<button class="mi-p-side" data-act="next-song" title="下一版" aria-label="下一个版本">' + ICON.skipNext(15) + '</button>' +
+          '<button class="mi-p-side" data-act="next-song" title="下一个音源" aria-label="下一个音源">' + ICON.skipNext(15) + '</button>' +
         '</div>' +
       '</div>' +
       '<div class="mi-p-seek">' +
@@ -1165,6 +1197,15 @@ const LISTEN_TIP = '正在识别声源';
         '<span class="mi-p-time" data-dur>--:--</span>' +
       '</div>';
     return el;
+  }
+
+  /** 音源的名字。副标题里要回答「现在是从哪儿放的」——
+   *  用户按上一首/下一首换的就是这个东西，不写出来等于按了没反馈。 */
+  function sourceLabel(src) {
+    if (src === 'netease') return '网易云原曲';
+    if (src === 'kuwo') return '酷我音源';
+    if (src === 'wyy') return '网易云第三方';
+    return '';
   }
 
   function fillPlayer(p) {
@@ -1179,24 +1220,52 @@ const LISTEN_TIP = '正在识别声源';
     if (title) title.textContent = p.title || '';
     const sub = playerEl.querySelector('[data-sub]');
     if (sub) {
-      // 副标题要回答「现在听的是哪一版」—— 上一首/下一首就是换版本，
-      // 不写清楚的话用户按了半天不知道变了什么。
+      // 副标题要回答「现在听的是哪一条音源」。换源时它必须跟着变，
+      // 否则用户按了下一首、听到的是别人翻唱，却看不出发生了什么。
       const total = Number(p.versionCount) || 0;
       const idx = Number(p.versionIndex) || 0;
-      const ver = total > 1 ? '第 ' + (idx + 1) + '/' + total + ' 版' : '';
+      // 「音源 1/2」比「第 1/2 个音源」短 4 个字：这一行还要塞下艺人和来源，
+      // 以前拼满就截断，用户最后看到的是「试听版本…」，最该读的那半句反而没了。
+      const ver = total > 1 ? '音源 ' + (idx + 1) + '/' + total : '';
+      const srcName = sourceLabel(p.source);
+      // 这一行只有 ~190px（380 面板减封面、三个键、内边距），大约 18 个汉字。
+      // 以前是「艺人 · 第 X/Y 个音源 · 来源 · 提示」四段拼满，一截断最先没的
+      // 恰恰是「来源」—— 而用户按上一个/下一个音源时唯一想知道的就是它。
+      // 现在：知道来源就只写「来源 · 音源 X/Y（· 提示）」，艺人退到 title 里
+      // 悬停可见；不知道来源（还没解析出来）才回到「艺人 · 音源 X/Y」。
+      // 「系统拦了自动播放」也要写在这一行里：toast 三秒就没了，用户回头看
+      // 播放条只见到一个三角键，不知道自己该做什么。
+      const blocked = !p.loading && p.blocked && !view.playing;
+      // 序号放在最前面：「音源 2/5 · 酷我音源」。上一首/下一首换的就是这个
+      // 序号，它必须是这一行里第一个被读到的东西 —— 排在来源后面时，
+      // 长一点的来源名一截断，用户就只剩一个「酷我…」看不出换到第几条。
+      // 「网易云没有这首」只在已登录时才说：没登录的人每条都会看到这四个字，
+      // 会以为每首歌都没正版，其实是自己没登号。
+      const ncmIn = Boolean(view.state && view.state.netease && view.state.netease.loggedIn);
+      const hint = blocked ? '点播放开始'
+        : (p.mismatch ? '试听版不同' : (p.noSource && ncmIn ? '网易云无此曲' : ''));
       const parts = p.loading
-        ? ['正在获取音源…']
-        : [p.artist, ver, p.mismatch ? '试听版本可能不同' : ''].filter(Boolean);
+        ? [p.loadHint || '正在获取音源…']
+        : [ver, srcName || p.artist, hint].filter(Boolean);
       sub.textContent = parts.join(' · ');
-      sub.title = p.note || '';
+      sub.title = [p.artist, p.note].filter(Boolean).join(' · ');
     }
+    // 解析中的三种可见反馈：扫光（歌名占位）、转圈（播放键）、逐字文案。
+    // 光有一行灰字的话，用户面对 2 秒的静音只会以为软件卡死了。
+    playerEl.classList.toggle('is-loading', Boolean(p.loading));
     const toggle = playerEl.querySelector('[data-toggle]');
     if (toggle) {
-      toggle.innerHTML = view.playing ? ICON.pause(18) : ICON.play(18);
-      toggle.title = view.playing ? '暂停' : '播放';
-      toggle.setAttribute('aria-label', view.playing ? '暂停' : '播放');
+      if (p.loading) {
+        toggle.innerHTML = '<span class="mi-p-spin"></span>';
+        toggle.title = '正在获取音源';
+        toggle.setAttribute('aria-label', '正在获取音源');
+      } else {
+        toggle.innerHTML = view.playing ? ICON.pause(18) : ICON.play(18);
+        toggle.title = view.playing ? '暂停' : '播放';
+        toggle.setAttribute('aria-label', view.playing ? '暂停' : '播放');
+      }
     }
-    // 上一首/下一首现在是「换版本」，禁用条件也随之改成「只有 1 个版本」。
+    // 上一首/下一首 = 换音源，禁用条件也跟着改成「只有 1 条音源」。
     // 还不知道总数（首次解析中）时不禁用：那正是用户最想点的时候。
     const totalNow = Number(p.versionCount) || 0;
     const dead = !p.loading && totalNow === 1;
@@ -1306,9 +1375,9 @@ const LISTEN_TIP = '正在识别声源';
           '</div>' +
           '<div class="mi-p-trans">' +
             '<button class="mi-p-side" data-act="back15" title="后退 15 秒" aria-label="后退 15 秒">' + ICON.back15(17) + '</button>' +
-            '<button class="mi-p-side" data-act="prev-song" title="上一版" aria-label="上一个版本">' + ICON.skipPrev(16) + '</button>' +
+            '<button class="mi-p-side" data-act="prev-song" title="上一个音源" aria-label="上一个音源">' + ICON.skipPrev(16) + '</button>' +
             '<button class="mi-p-play" data-act="toggle-play" data-toggle title="播放" aria-label="播放">' + ICON.play(20) + '</button>' +
-            '<button class="mi-p-side" data-act="next-song" title="下一版" aria-label="下一个版本">' + ICON.skipNext(16) + '</button>' +
+            '<button class="mi-p-side" data-act="next-song" title="下一个音源" aria-label="下一个音源">' + ICON.skipNext(16) + '</button>' +
             '<button class="mi-p-side" data-act="fwd15" title="快进 15 秒" aria-label="快进 15 秒">' + ICON.fwd15(17) + '</button>' +
           '</div>' +
         '</div>' +
@@ -1363,25 +1432,47 @@ const LISTEN_TIP = '正在识别声源';
         else if (m.via === 'artist') via = '网易云歌词 · 原唱';
         else via = '网易云歌词 · 按 ' + who + ' 匹配';
       }
-      // 版本指示：歌词面板里的上一版/下一版就是换版本，不写「第 X/Y 版」
-      // 用户按了半天不知道切到哪一版了。播放条（fillPlayer）已经写，这里
-      // 同步一份，并把只有 1 个版本时的 prev/next 禁掉。
+      // 音源指示：歌词面板里的上一个/下一个音源就是换源，不写「第 X/Y 个」
+      // 用户按了半天不知道切到哪一条了。播放条（fillPlayer）已经写，这里
+      // 同步一份，并把只有 1 条音源时的 prev/next 禁掉。
       const totalNow = Number(pp && pp.versionCount) || 0;
       const idxNow = Number(pp && pp.versionIndex) || 0;
-      const ver = totalNow > 1 ? '第 ' + (idxNow + 1) + '/' + totalNow + ' 版' : '';
+      const ver = totalNow > 1 ? '音源 ' + (idxNow + 1) + '/' + totalNow : '';
+      const srcName = pp && !pp.loading ? sourceLabel(pp.source) : '';
       const prevBtn = lyrEl.querySelector('[data-act="prev-song"]');
       const nextBtn = lyrEl.querySelector('[data-act="next-song"]');
       const dead = !(pp && pp.loading) && totalNow === 1;
       if (prevBtn) prevBtn.disabled = dead;
       if (nextBtn) nextBtn.disabled = dead;
-      sub.textContent = [ly.artist || '未知艺人', ver, via].filter(Boolean).join(' · ');
+      // 还在解析音源时副标题要说出来 —— 歌词已经有了、声音还没来，
+      // 不写一句「正在获取音源」用户会以为播放键坏了。
+      const busy = pp && pp.loading ? (pp.loadHint || '正在获取音源…') : '';
+      // 被系统拦下自动播放时，这里和播放条说同一句话 —— 歌词面板是用户
+      // 第一次看到「识别成功」的地方，静音不解释就等于没识别成功。
+      const blocked = pp && pp.blocked && !view.playing ? '点播放开始' : '';
+      // 解析中不写「网易云歌词 · …」那半句：这时候歌词还是骨架，说来源等于
+      // 先给一个还没兑现的承诺，而且它排在最后，一截断就只剩一个「…」。
+      // 这一行现在的全部任务是把「在等什么」说清楚。
+      sub.textContent = [ly.artist || '未知艺人', busy || blocked, ver, srcName, busy ? '' : via].filter(Boolean).join(' · ');
+      // 顺序是「艺人 · 在等什么 · 音源 X/Y · 来源 · 歌词来源」：换源时用户
+      // 眼睛先落到序号上，和播放条那一行保持同一个读法。
       sub.classList.toggle('is-cover', Boolean(ly.matched && ly.matched.cover));
+      sub.classList.toggle('is-loading', Boolean(busy));
     }
+    // 歌词面板的播放键同样要有加载态：这里通常是用户第一次看到「识别成功」
+    // 的地方，点了没反应最伤人。
+    lyrEl.classList.toggle('is-loading', Boolean(pp && pp.loading));
     const toggle = lyrEl.querySelector('[data-toggle]');
     if (toggle) {
-      toggle.innerHTML = view.playing ? ICON.pause(20) : ICON.play(20);
-      toggle.title = view.playing ? '暂停' : '播放';
-      toggle.setAttribute('aria-label', view.playing ? '暂停' : '播放');
+      if (pp && pp.loading) {
+        toggle.innerHTML = '<span class="mi-p-spin"></span>';
+        toggle.title = '正在获取音源';
+        toggle.setAttribute('aria-label', '正在获取音源');
+      } else {
+        toggle.innerHTML = view.playing ? ICON.pause(20) : ICON.play(20);
+        toggle.title = view.playing ? '暂停' : '播放';
+        toggle.setAttribute('aria-label', view.playing ? '暂停' : '播放');
+      }
     }
     const bg = lyrEl.querySelector('[data-lyr-bg]');
     if (bg) {
@@ -1666,8 +1757,10 @@ const LISTEN_TIP = '正在识别声源';
     if (view.download) closeSheet(-900);
     const song = row.song;
     const key = songKey(song);
-    // 自动摊开（识别刚出结果）时不抢占声音：房间里本来就在放，再叠一层试听
-    // 就是两首歌一起响。用户点了才放。
+    // 已经在放同一首（且真的有 url）就不重播，否则起播。
+    // 自动摊开（识别刚出结果）现在也走这一条：识别到就出声，不再等用户点。
+    // 旧逻辑是自动摊开时 autoplay:false、完全不出声，用户看到歌词弹出来却没声音，
+    // 只会以为播放坏了 —— 那个顾虑（两首歌一起响）不成立，audio 是单例。
     const needPlay = o.autoplay === false ? false : !(isSameSong(view.player, song) && view.player.url);
     view.lyrics = {
       song,
@@ -1863,7 +1956,7 @@ const LISTEN_TIP = '正在识别声源';
   // 焦点先送到浮层里第一个能操作的控件，关闭时还给触发它的那个元素。
   let focusReturn = null;
   function syncOverlayA11y() {
-    const open = Boolean(view.download || view.lyrics);
+    const open = Boolean(view.download || view.lyrics || view.ncmLogin);
     if (base) {
       if (open) {
         if (!base.hasAttribute('inert')) base.setAttribute('inert', '');
@@ -1873,14 +1966,15 @@ const LISTEN_TIP = '正在识别声源';
         base.removeAttribute('aria-hidden');
       }
     }
-    [sheetScrim, lyrEl].forEach((el) => {
+    const topmost = view.ncmLogin ? ncmQrEl : (view.download ? sheetScrim : lyrEl);
+    [sheetScrim, lyrEl, ncmQrEl].forEach((el) => {
       if (!el) return;
-      if (open && el === (view.download ? sheetScrim : lyrEl)) el.setAttribute('aria-modal', 'true');
+      if (open && el === topmost) el.setAttribute('aria-modal', 'true');
       else el.removeAttribute('aria-modal');
     });
     if (open && !focusReturn) {
       focusReturn = document.activeElement;
-      const host = view.download ? sheetScrim : lyrEl;
+      const host = topmost;
       const first = host && host.querySelector('button:not(:disabled), [tabindex="0"]');
       if (first) {
         // 打开面板时把焦点送进浮层是为了读屏能读到、Esc/Tab 能接上，
@@ -1948,8 +2042,13 @@ const LISTEN_TIP = '正在识别声源';
     // confirmClear 必须进指纹：它只改按钮文案（「清空记录」→「确定清空？」），
     // 行数据一个字都没变。不进指纹的话 sig 相同 → 只走 patchRowStates 就地改 class，
     // 头部的按钮根本不会重画，两步确认第一步等于没反应。
+    // 网易云的登录态也要进指纹：登录成功后底部那行账号条要消失、退出登录后
+    // 要回来，而这中间行数据一个字都没变。漏掉它的话，扫码成功那一刻
+    // 「登录网易云」的红条会一直挂在那里，和浮层里刚显示的「已登录」自相矛盾。
+    const ncmNow = (view.state && view.state.netease) || null;
     const sig = [
-      page, pageCount, listening ? 1 : 0, notice, view.ncmBusy ? 1 : 0, view.search,
+      page, pageCount, listening ? 1 : 0, notice, view.ncmLogin ? 1 : 0, view.search,
+      ncmNow ? (ncmNow.loggedIn ? 'in:' + (ncmNow.nickname || '') : 'out') : 'none',
       view.confirmClear ? 1 : 0,
       view.confirmFold ? 1 : 0,
       visible.map((row) => row.key + '|' + (row.song ? row.song.title + '/' + row.song.artist : '-')).join(','),
@@ -2033,6 +2132,7 @@ const LISTEN_TIP = '正在识别声源';
     renderSheet();
     renderPlayer();
     renderLyrics();
+    renderNcmLogin();
     // 歌词摊开时迷你播放条整体退场：两套播放控件同屏最显廉价
     if (playerEl) {
       playerEl.classList.toggle('is-lyr-open', Boolean(view.lyrics));
@@ -2242,7 +2342,10 @@ const LISTEN_TIP = '正在识别声源';
       if (result && typeof result.permission === 'boolean') {
         view.permission = result.permission;
         const next = pickState(result);
-        if (next) view.state = next;
+        // 权限探测回来的 state 只是「顺便带一份」，它未必和 /api/state 一样全：
+        // 直接整体替换会把 netease 登录态冲成 undefined，底部「登录网易云」那行
+        // 跟着消失 —— 用户打开面板两秒后登录入口就没了，只能重启找回来。
+        if (next) view.state = Object.assign({ netease: view.state && view.state.netease }, next);
         if (result.permission) view.notice = '';
       }
     } catch (error) {
@@ -2256,6 +2359,31 @@ const LISTEN_TIP = '正在识别声源';
     }
   }
   window.miProbePermission = probePermission;
+
+  /**
+   * 开机验一次网易云凭据。
+   *
+   * readCred 只看 expiresAt，写的是「签发起 180 天」，可 cookie 会被服务端
+   * 提前作废（换设备、异地登录、改密码都会）。于是磁盘上留着一张看着有效、
+   * 实际已经死了的票：面板照旧显示「已登录：xxx」，用户点一首会员曲却
+   * 一直 -110 拿不到直链，界面上没有任何线索说明是登录过期了。
+   *
+   * 这个探测只做一件事：把死票清掉，让底部那行回到「登录网易云」。
+   * 后端 /api/netease/session 已经会在 verifyCred 失败时 clearCred + 清缓存，
+   * 这里只负责在开机时真调它一次 —— 这条路由以前存在，但前端一次都没调过。
+   */
+  async function probeNetease() {
+    try {
+      const res = await api('/api/netease/session', {});
+      if (res && res.netease) view.state = Object.assign({}, view.state || {}, { netease: res.netease });
+      if (res && res.expired) flash('网易云登录已过期，重新扫码就能继续用会员曲');
+    } catch {
+      // 探测失败（断网、后端刚起）不该影响任何东西：保留原样，下次开机再验。
+    } finally {
+      render();
+    }
+  }
+  window.miProbeNetease = probeNetease;
 
   window.miCancelListen = cancelListen;
 
@@ -2324,14 +2452,15 @@ const LISTEN_TIP = '正在识别声源';
     return rows().filter((row) => row.song);
   }
 
-  /** 上一首/下一首 = 在「这首歌的候选版本」之间切换，不换歌。
+  /** 上一首/下一首 = 当前这首歌的「上一个音源 / 下一个音源」，不换歌。
    *
-   *  用户对着一首识别结果按下一首，想要的是「刚才那版不对，换一版听听」，
-   *  不是「跳到列表里的下一首」。所以这里不再沿列表挪行，而是把同一个歌名
-   *  重新解析、并把版本序号 ±1 传给后端：后端按 [title, artist, duration]
-   *  去重后给出第 N 个候选，每次只试那一条。
+   *  用户对着一首识别结果按下一首，想要的是「这条音源不对/放不出来，换一条」，
+   *  不是「跳到列表里的下一首」。所以这里不沿列表挪行，而是把同一个歌名
+   *  重新解析、并把音源序号 ±1 传给后端：后端按 [title, artist, duration]
+   *  去重后给出第 N 条候选，每次只试那一条。0 号位是网易云正版（查到才有），
+   *  后面依次是聚合站的翻唱/伴奏，按下一个音源就是往后翻一条。
    *
-   *  版本总数由后端在每次响应里带回来（versionCount），前端不自己数；
+   *  音源总数由后端在每次响应里带回来（versionCount），前端不自己数；
    *  只有从未播放过（还没有 versionCount）时才退化成「按列表换歌」的旧行为。 */
   async function stepVersion(delta) {
     let p = view.player;
@@ -2349,27 +2478,50 @@ const LISTEN_TIP = '正在识别声源';
         loading: false,
         versionIndex: 0,
         versionCount: 0,
-        // 识别位置要跟着兜底走：第一次从歌词面板点上一版/下一版也得从
-        // 识别到的地方听，不然这一下和后面点的位置对不上。
-        startTime: Number(s.startTime) || 0,
+        // 正版那一路靠 netease_id 直认；兜底不带的话，按一下「下一个音源」
+        // 就会退化成按歌名回查，容易被挑到翻唱。
+        netease_id: s.netease_id || '',
+        duration_ms: Number(s.duration_ms) || 0,
         query: { title: s.title || '', artist: s.artist || '' },
       };
     }
     if (!p) return;
-    const total = Number(p.versionCount) || 0;
-    const at = Number(p.versionIndex) || 0;
-    // 还不知道有几个版本：这一次当作「第 1 版」去试，后端会顺手告诉我们总数。
-    // 检索词用 query 里钉死的那一份，不用 p.title（见 playVersion 里的说明）。
-    const q = p.query || { title: p.title, artist: p.artist };
-    const song = { title: q.title, artist: q.artist, artwork_url: p.cover, startTime: Number(p.startTime) || 0 };
-    if (!total) { await playVersion(song, delta > 0 ? 1 : 0); return; }
-    if (total < 2) {
-      flash('这首歌只有 1 个版本');
+    // 正在解析音源时按上一首/下一首：这一次按下没有意义（清单还没回来），
+    // 但不该毫无反应 —— 明说一句，用户就不会以为按键坏了。
+    if (p.loading) {
+      flash('正在获取音源，稍等一下');
       return;
     }
-    // 首尾相接：最后一版按下一首回到第 0 版，用户的直觉是「转一圈总能找到对的那版」。
+    const total = Number(p.versionCount) || 0;
+    const at = Number(p.versionIndex) || 0;
+    // 还不知道有几个音源：这一次当作「1 号音源」去试，后端会顺手告诉我们总数。
+    // 检索词用 query 里钉死的那一份，不用 p.title（见 playVersion 里的说明）。
+    const q = p.query || { title: p.title, artist: p.artist };
+    const song = {
+      title: q.title,
+      artist: q.artist,
+      artwork_url: p.cover,
+      netease_id: p.netease_id || (view.lyrics && view.lyrics.song && view.lyrics.song.netease_id) || '',
+      duration_ms: Number(p.duration_ms) || Number(view.lyrics && view.lyrics.song && view.lyrics.song.duration_ms) || 0,
+    };
+    if (!total) { await playVersion(song, delta > 0 ? 1 : 0); return; }
+    if (total < 2) {
+      // 只有一个源时说明白是哪一条：用户按了没反应，至少知道现在放的是什么。
+      flash('这首歌只有 1 个音源' + (p.source ? '（' + sourceLabel(p.source) + '）' : ''));
+      return;
+    }
+    // 首尾相接：最后一个音源按下一个音源回到 0 号（网易云正版），
+    // 用户的直觉是「转一圈总能找到对的那条」。
     const next = ((at + delta) % total + total) % total;
     await playVersion(song, next);
+    // 换完说一句「现在是第几条、从哪来的」：只靠副标题变一下，用户在听
+    // 声音、眼睛不在那一行上，按了会以为没反应。
+    const np = view.player;
+    if (np && np.url && !np.loading) {
+      const now = (Number(np.versionIndex) || 0) + 1;
+      const totalNow = Number(np.versionCount) || total;
+      flash('音源 ' + now + '/' + totalNow + (np.source ? ' · ' + sourceLabel(np.source) : ''));
+    }
   }
 
   /** 播放失败的原生错误全是英文（NotAllowedError / NotSupportedError），
@@ -2397,8 +2549,18 @@ const LISTEN_TIP = '正在识别声源';
       // 正在播的 B（走这个分支、没自增）→ A 的解析结果回来时令牌还是新的，
       // 于是把 audio.src 换成 A，而播放条上写的是 B。串台。
       view.playSeq += 1;
+      // 已经在放 = 暂停；暂停着、或者已经放到尾巴上了 = 从头再来一遍。
+      // 以前「暂停着」也直接 play()，位置留着上次停的地方 —— 一首听完
+      // 再点一下，声音从最后一秒接上，看起来就像「一点就播到结尾」。
+      const dur = Number(audio.duration) || 0;
+      const atEnd = dur > 0 && (Number(audio.currentTime) || 0) >= dur - 0.6;
       if (view.playing) { audio.pause(); view.playing = false; }
       else {
+        if (atEnd) {
+          try { audio.currentTime = 0; } catch { /* 还没 metadata，忽略 */ }
+          view.progress = 0;
+          paintProgress(0);
+        }
         try { await audio.play(); view.playing = true; }
         catch (error) { flash(playErrorText(error)); }
       }
@@ -2418,18 +2580,9 @@ const LISTEN_TIP = '正在识别声源';
   async function playVersion(song, index, tries) {
     const at = Number.isInteger(index) && index >= 0 ? index : 0;
     const attempt = Number.isInteger(tries) && tries >= 0 ? tries : 0;
-    // 识别位置起播：song 带 startTime 就记为这一轮的目标位置；不带就继承
-    // 上一版（换版本要接着同一处听）；既没带、也不是同一首（手动搜的歌）
-    // 才归零从头放。
-    const incoming = Number(song && song.startTime) || 0;
+    // 永远从头放（理由见 view 里 startAt 那段）。换音源也不继承播放位置：
+    // 两条源的剪辑点不一样，接着上一处听只会更乱。
     const prev = view.player;
-    const sameSongPlaying = prev && (
-      isSameSong(prev, song)
-      || (prev.query && prev.query.title === song.title && (prev.query.artist || '') === (song.artist || ''))
-    );
-    if (incoming > 0) view.startAt = incoming;
-    else if (!sameSongPlaying) view.startAt = 0;
-    // else: 换版本，沿用 view.startAt 不变，从同一处听。
     const token = (view.playSeq += 1);
     // 换版本时把上一版的信息留着（封面/歌名不变），只把 url 清空，
     // 这样播放条不会在解析的 1-2 秒里闪一下「没有封面」。
@@ -2447,6 +2600,14 @@ const LISTEN_TIP = '正在识别声源';
       cover: song.artwork_url || (keep && keep.cover) || '',
       url: '',
       loading: true,
+      // 解析音源要 0.3-2.6 秒（网易云快、聚合站慢）。这段时间播放条上如果只是
+      // 一个静止的播放键，用户会以为软件卡死了 —— 所以带上文案和 source 占位，
+      // fillPlayer/fillLyrics 会据此切成转圈 + 扫光的加载形态。
+      loadHint: '正在获取音源…',
+      source: '',
+      // 正版那一路要 netease_id 才能直认；这里存一份，换源时不用回头翻歌单。
+      netease_id: song.netease_id || '',
+      duration_ms: Number(song.duration_ms) || 0,
       versionIndex: at,
       versionCount: keep ? keep.versionCount : 0,
       // 换版本的检索词必须钉死成「最初点开的那首歌」，不能用回传的 title：
@@ -2457,8 +2618,26 @@ const LISTEN_TIP = '正在识别声源';
     view.playing = false;
     view.progress = 0;
     render();
+    // 加载得比预期久时把文案换掉：让「还在转圈」这件事本身有解释，
+    // 而不是让用户对着一个不动的圆点猜。定时器跟着令牌走，换歌就作废。
+    window.clearTimeout(view.loadHintTimer);
+    view.loadHintTimer = window.setTimeout(() => {
+      if (token !== view.playSeq || !view.player || !view.player.loading) return;
+      view.player.loadHint = '还在加载音源，网速有点慢…';
+      render();
+    }, 4000);
     try {
-      const result = await api('/api/preview', { title: song.title, artist: song.artist, index: at });
+      // neteaseId / cover / duration 一定要带上：识别结果本来就带这三样，
+      // 后端拿它直接认「就是这一条正版」，不用再按歌名+艺人回查一次
+      // （回查会挑到翻唱，正是「识别出周杰伦、放出来是女声翻唱」的来源）。
+      const result = await api('/api/preview', {
+        title: song.title,
+        artist: song.artist,
+        index: at,
+        neteaseId: song.netease_id || '',
+        cover: song.artwork_url || '',
+        duration: Number(song.duration_ms) || 0,
+      });
       if (token !== view.playSeq) return;
       // 这一版没有音源 / 已经到末尾：顺延。总数是后端给的，转完一圈就停，
       // 不会无限重试（attempt 上限 = 版本数，至少 1）。
@@ -2472,18 +2651,28 @@ const LISTEN_TIP = '正在识别声源';
         return;
       }
       if (!result.ok) {
+        window.clearTimeout(view.loadHintTimer);
         view.player = null;
         throw new Error(result.detail ? `${result.error || '暂无版权或暂无资源'}（${result.detail}）` : (result.error || '暂无版权或暂无资源'));
       }
+      window.clearTimeout(view.loadHintTimer);
       view.player = {
         title: result.title || song.title,
         artist: result.artist || song.artist,
         cover: result.cover || song.artwork_url,
         url: result.url,
+        // 这一条到底是从哪放的：netease（网易云正版）/ kuwo / wyy。
+        // 播放条和歌词面板的副标题都靠它，用户按「下一个音源」时才知道换到了哪。
+        source: result.source || '',
+        netease_id: song.netease_id || (keep && keep.netease_id) || '',
+        duration_ms: Number(song.duration_ms) || Number(keep && keep.duration_ms) || 0,
         mismatch: Boolean(result.mismatch),
         note: result.note || '',
         versionIndex: Number(result.versionIndex) || at,
         versionCount: Number(result.versionCount) || 1,
+        // 这张清单里一条网易云正版都没有（后端查不到或没会员）。副标题据此
+        // 说一句，免得用户以为「再按几下就能按到正版」。
+        noSource: Boolean(result.noSource),
         query: (keep && keep.query) || { title: song.title, artist: song.artist },
       };
       // 令牌要在挂 src 之前查：晚查一步的话，过期请求已经把音源挂上并
@@ -2503,14 +2692,31 @@ const LISTEN_TIP = '正在识别声源';
         view.lyrics.artist = result.artist || song.artist;
       }
       audio.src = result.url;
-      // 识别位置起播：metadata 一到就把时间轴跳过去（见 loadedmetadata 监听）。
-      // 只有识别来的歌才带 startAt；试听/手动搜的歌 startAt=0，不 seek。
-      view.pendingSeek = view.startAt > 0 ? view.startAt : 0;
-      await audio.play();
+      // 换 src 就是换了一条流，位置从 0 起。这里不写 audio.currentTime：
+      // metadata 还没到，赋值会被忽略甚至抛 InvalidStateError ——
+      // 真正的归零放在 loadedmetadata 监听里兜一次。
+      // 起播可能被系统拦下：识别成功后自动摊开的那一次没有用户手势，
+      // WKWebView 虽然放行了自动播放，但系统级「静音/低电量/被别的 App
+      // 抢走音频焦点」时 play() 仍会抛 NotAllowedError。以前这一步直接落进
+      // 下面的 catch，把刚解析好的音源连同整条播放条一起清掉 —— 用户看到的
+      // 是「识别成功、面板闪一下没了」，比不播还糟。
+      // 现在只当「没开声」处理：音源、封面、进度条全留着，等用户按一下。
+      try {
+        await audio.play();
+        view.playing = true;
+      } catch (error) {
+        const raw = (error && error.message) || '';
+        if (!/NotAllowedError|user didn't interact|gesture/i.test(raw)) throw error;
+        view.playing = false;
+        // 标记写进 player 里，fillPlayer 的副标题据此常驻「点播放开始」——
+        // toast 只活 3 秒，用户回头看播放条得能自己找到下一步。
+        if (view.player) view.player.blocked = true;
+        flash('点一下播放键开始播放');
+      }
       if (token !== view.playSeq) { audio.pause(); return; }
-      view.playing = true;
     } catch (error) {
       // 过期的那次失败不该把「用户后来点的那首」一起打死 —— 这是以前最明显的串台来源。
+      window.clearTimeout(view.loadHintTimer);
       if (token !== view.playSeq) return;
       view.player = null;
       view.playing = false;
@@ -2611,29 +2817,49 @@ const LISTEN_TIP = '正在识别声源';
   // 音源直链会过期（网易云 302 到 CDN，几小时后 403）。没有这条监听时，
   // 界面永远停在「在播」，点播放键也没反应 —— 用户只能关掉再点一次。
   audio.addEventListener('loadedmetadata', () => {
-    // 识别到的是「歌放到一半才认出来」，从头放就丢了上下文。startAt 记着
-    // 识别位置，metadata 一到就把音源 seek 过去再开播。要用代数令牌判
-    // 一次，避免 seek 到用户已经切走的那首上。
-    if (view.pendingSeek > 0) {
-      const target = view.pendingSeek;
-      const dur = Number(audio.duration) || 0;
-      view.pendingSeek = 0;
-      if (dur > 0) {
-        audio.currentTime = Math.min(target, Math.max(0, dur - 0.25));
-        view.progress = audio.currentTime / dur;
-        paintProgress(view.progress);
-      }
+    // 一条新流进来说明位置应该是 0。绝大多数情况下它本来就是 0，但 WebKit
+    // 在「同一个 URL 又挂了一次 src」时会保留上一次的 currentTime ——
+    // 那正是「再放一遍这首歌，一点就到底」的另一条路。这里显式归零。
+    if (Number(audio.currentTime) > 0.5) {
+      try { audio.currentTime = 0; } catch { /* metadata 竞态，忽略 */ }
     }
+    view.progress = 0;
+    paintProgress(0);
   });
 
   audio.addEventListener('error', () => {
     if (!view.player || !view.player.url) return;
+    const dead = view.player;
     view.playing = false;
     // 把失效的直链丢掉。留着它的话，用户按提示「重试一次」时点播放键，
     // playSong 会命中「同一首歌 + 有 url」的分支，原样重播那个 403 的
     // 地址 —— 提示里承诺的重试根本不会发生。清掉 url 后下次点击会重新
     // 走 /api/preview 换一条新链接。
-    view.player = { ...view.player, url: '', note: '音源已失效，点播放重新获取' };
+    view.player = { ...dead, url: '', note: '音源已失效，点播放重新获取' };
+    // 正版那条也会死：网易云直链是带 expi 的签名，20 分钟就过期；CDN 边缘
+    // 节点偶尔还会对 authSecret 残留回 403。这时候让用户对着一整条播放条
+    // 反复点播放，和「识别成功却放不出声」是同一件事。
+    // 还有别的音源就自动顺延一条（会走正常的 loading 形态），整张清单都
+    // 试过了才把错误摆到脸上。计数按「歌名+艺人」归零，换歌重新开始，
+    // 同一首最多自动跳 versionCount 次，不会打转。
+    const total = Number(dead.versionCount) || 0;
+    const at = Number(dead.versionIndex) || 0;
+    const q = dead.query || { title: dead.title, artist: dead.artist };
+    const key = (q.title || '') + '|' + (q.artist || '');
+    const tried = view.errSkip && view.errSkip.key === key ? view.errSkip.n : 0;
+    if (total > 1 && tried < total - 1) {
+      view.errSkip = { key, n: tried + 1 };
+      flash('这条音源放不出来，换下一条');
+      render();
+      playVersion({
+        title: q.title,
+        artist: q.artist,
+        artwork_url: dead.cover,
+        netease_id: dead.netease_id || '',
+        duration_ms: Number(dead.duration_ms) || 0,
+      }, (at + 1) % total);
+      return;
+    }
     flash('音源加载失败：链接可能已过期，点播放重新获取');
     render();
   });
@@ -2749,43 +2975,356 @@ const LISTEN_TIP = '正在识别声源';
     if (durEl) durEl.textContent = dur ? mmss(dur) : '--:--';
   }
 
-  /** 面板底部那行网易云账号状态；只在未登录时出现，登录之后彻底消失。 */
+  /** 面板底部那行网易云账号状态。 */
   function ncmAccountHtml() {
     const nc = (view.state && view.state.netease) || null;
-    if (!nc || nc.loggedIn) return '';
-    // 登录中要能取消：扫码窗可能被关掉、手机可能没在手边，而这条请求最长挂 5 分钟。
-    // 以前按钮发灰、文案不变，用户只能等，或者以为整个面板卡死了。
-    if (view.ncmBusy) {
-      return '<div class="mi-account"><button data-act="ncm-cancel">' + ICON.close(11) + '<span>正在等待扫码，点这里取消</span></button></div>';
+    // 扫码这条链路全程走本地后端的 HTTP 接口，不再依赖那个原生 helper，
+    // 所以这里没有「缺少登录组件」的灰键了 —— 那个禁用态在 helper 缺了
+    // 的时候，会把整台机器上唯一能登录的入口一起抹掉。
+    // 等待扫码期间这一行仍然在：浮层被收起来时，这里是回去继续等的地方。
+    if (view.ncmLogin) {
+      return '<div class="mi-account is-waiting"><button data-act="ncm-login">' + ICON.cloud(12) + '<span>正在等待扫码，点这里继续</span></button></div>';
     }
-    const why = nc.available ? '登录网易云，可下载原曲与无损' : '缺少登录组件';
-    return `<div class="mi-account"><button data-act="ncm-login" ${nc.available ? '' : 'disabled'}>${ICON.cloud(12)}<span>${esc(why)}</span></button></div>`;
+    // 已登录也要留一行。以前登录成功就整行消失，结果最常见的那个场景被堵死了：
+    // 机器上留着的是个没会员的号（vipType 不是有效会员，会员曲一律 -110），
+    // 用户想换自己的黑胶号，却连入口都看不到，只能删凭据文件。
+    // 所以改成一条安静的状态行 —— 不再是红色告警，但点得开、能换号。
+    if (nc && nc.loggedIn) {
+      const who = nc.nickname || '已登录';
+      return '<div class="mi-account is-on"><button data-act="ncm-login">' + ICON.cloud(12) + '<span>已登录：' + esc(who) + ' · 换账号</span></button></div>';
+    }
+    if (!nc) return '';
+    return '<div class="mi-account"><button data-act="ncm-login">' + ICON.cloud(12) + '<span>登录网易云，可下载原曲与无损</span></button></div>';
   }
 
-  async function ncmLogin() {
-    if (view.ncmBusy) return;
-    view.ncmBusy = true;
-    render();
-    flash('在弹出的窗口里用网易云 App 扫码');
-    try {
-      const result = await api('/api/netease/login', {});
-      if (result && result.ok && !result.cancelled) {
-        await refresh();
-        flash('已登录网易云');
-        // 下载页正开着就重新解析一次，让无损候选立刻出现在顶部。
-        const dl = view.download;
-        if (dl && dl.song && dl.song.netease_id) { await openDownload(dl.song); }
-      } else if (result && result.cancelled) {
-        flash('已取消登录');
-      } else {
-        flash((result && result.error) || '登录失败');
+  /* ---------- 网易云扫码登录（面板内浮层） ----------
+     以前登录是后端 spawn 一个原生 WKWebView 小窗（bin/ncm-login）去扫码：
+     窗口在 App 外面，用户扫完不知道成没成，失败时连原因都带不回来，而且
+     那个 helper 缺了就没有任何登录入口。现在整条链路搬进面板：
+
+       后端建 key + 把登录 URL 编成二维码矩阵
+         → 这里画成 SVG
+         → 每 2 秒问一次「扫了没」
+         → 803 时后端直接写凭据并热更新内存（不用重启 App 就能放会员曲）
+
+     二维码有寿命（一分多钟就过期），过期不是错误而是常态：自动换一张并在
+     状态行里说明。用户举着一张死码反复对，只会以为软件坏了。 */
+  const NCM_STATE_TEXT = {
+    loading: '正在生成二维码…',
+    wait: '用网易云音乐 App 扫一扫',
+    scanned: '已扫码，请在手机上点「确认登录」',
+    risk: '没拿到登录凭据，正在换新码…',
+    expired: '二维码过期了，已自动换一张',
+    done: '登录成功',
+    error: '连不上网易云，点「换一张」重试',
+  };
+
+  /** 模块矩阵 → 一个 <path>。每个深色模块一条 M/h/v/h/z，
+   *  比 size² 个 <rect> 轻得多；2 格静区是必须的，四边不留白最常见的结果
+   *  就是「明明画得很清楚，手机就是不认」。 */
+  function qrSvg(qr) {
+    const quiet = 2;
+    const span = qr.size + quiet * 2;
+    let d = '';
+    for (let y = 0; y < qr.size; y += 1) {
+      const row = qr.rows[y];
+      let x = 0;
+      while (x < qr.size) {
+        if (row[x] !== '1') { x += 1; continue; }
+        const start = x;
+        while (x < qr.size && row[x] === '1') x += 1;
+        d += 'M' + (start + quiet) + ' ' + (y + quiet) + 'h' + (x - start) + 'v1h-' + (x - start) + 'z';
       }
+    }
+    return '<svg viewBox="0 0 ' + span + ' ' + span + '" shape-rendering="crispEdges" aria-hidden="true">' +
+      '<rect width="' + span + '" height="' + span + '" fill="#ffffff"/>' +
+      '<path d="' + d + '" fill="#121216"/>' +
+    '</svg>';
+  }
+
+  function buildNcmQr() {
+    const el = document.createElement('div');
+    el.className = 'mi-qr-scrim';
+    el.dataset.act = 'qr-scrim';
+    el.innerHTML =
+      '<div class="mi-qr">' +
+        '<div class="mi-qr-hd">' +
+          '<div class="mi-qr-ic">' + ICON.scan(15) + '</div>' +
+          '<div class="mi-qr-tx"><div class="mi-qr-n">登录网易云音乐</div><div class="mi-qr-s" data-sub></div></div>' +
+          '<button class="mi-ico" data-act="ncm-close" title="关闭" aria-label="关闭">' + ICON.close(13) + '</button>' +
+        '</div>' +
+        '<div class="mi-qr-body">' +
+          '<div class="mi-qr-code" data-code><div class="mi-qr-wait"><span class="mi-p-spin"></span></div></div>' +
+          '<div class="mi-qr-state" data-state data-tone="">正在生成二维码…</div>' +
+          '<div class="mi-qr-hint">登录后会员曲与无损音源立刻可用；密码不会经过这台软件，只保存登录票据。</div>' +
+        '</div>' +
+        '<div class="mi-qr-foot">' +
+          '<button class="mi-qr-btn" data-act="ncm-refresh">' + ICON.refresh(12) + '<span>换一张</span></button>' +
+          '<button class="mi-qr-btn" data-act="ncm-copy">' + ICON.copy(12) + '<span>复制链接</span></button>' +
+          // 已登录时才有：这台机器上留着的可能是个没会员的号，换号必须点得动，
+          // 否则用户只能去删 ~/.dsh/music-id/netease.json。
+          '<button class="mi-qr-btn mi-qr-out" data-act="ncm-logout" hidden>退出当前账号</button>' +
+        '</div>' +
+      '</div>';
+    return el;
+  }
+
+  function fillNcmQr() {
+    const st = view.ncmLogin;
+    if (!ncmQrEl || !st) return;
+    const nc = (view.state && view.state.netease) || null;
+    const sub = ncmQrEl.querySelector('[data-sub]');
+    const code = ncmQrEl.querySelector('[data-code]');
+    const state = ncmQrEl.querySelector('[data-state]');
+    if (sub) {
+      sub.textContent = st.status === 'done'
+        ? (nc && nc.nickname ? '已登录：' + nc.nickname : '已登录')
+        : '扫完在手机上确认，这里会自动继续';
+    }
+    // 二维码只在 key 变了才重建：每 2 秒重画一次 SVG，整块图会在高分屏上
+    // 重新栅格化，看起来像在闪。
+    const codeSig = st.qr ? st.key + ':' + st.qr.size : '';
+    if (code && codeSig !== ncmQrCodeSig) {
+      ncmQrCodeSig = codeSig;
+      if (st.qr) code.innerHTML = qrSvg(st.qr);
+      else code.innerHTML = '<div class="mi-qr-wait"><span class="mi-p-spin"></span></div>';
+    }
+    if (state) {
+      state.textContent = st.note || st.error || NCM_STATE_TEXT[st.status] || NCM_STATE_TEXT.wait;
+      state.dataset.tone = st.status === 'done' ? 'ok'
+        : (st.status === 'error' || st.status === 'risk') ? 'warn'
+          : st.status === 'scanned' ? 'live' : '';
+    }
+    // is-done / is-idle 挂在卡片上而不是 scrim 上：CSS 里这两条规则的作用域
+    // 是 .mi-qr（卡片），挂到外层 scrim 上永远匹配不到，样式等于没写。
+    const out = ncmQrEl.querySelector('[data-act="ncm-logout"]');
+    if (out) {
+      out.hidden = !(nc && nc.loggedIn);
+      out.disabled = Boolean(st.busy);
+    }
+    const card = ncmQrEl.querySelector('.mi-qr');
+    if (card) {
+      card.classList.toggle('is-done', st.status === 'done');
+      // 等待扫码的几十秒里码面必须还在动：静止的图会被当成「卡住了」，
+      // 而这个呼吸只动 box-shadow，不碰浮层材质的 opacity。
+      card.classList.toggle('is-idle', st.status !== 'done' && st.status !== 'scanned');
+    }
+  }
+
+  /** 问后端「扫了没」。串行：上一次回来才发下一次，绝不叠请求。 */
+  function ncmQrTick(delay) {
+    window.clearTimeout(ncmQrTimer);
+    ncmQrTimer = 0;
+    if (!view.ncmLogin) return;
+    ncmQrTimer = window.setTimeout(async () => {
+      const st = view.ncmLogin;
+      if (!st || !st.key || st.status === 'done') return;
+      try {
+        const res = await api('/api/netease/qr/poll', { key: st.key });
+        // 换码或关窗之后，这一次的答案已经过时，整包丢弃。
+        if (view.ncmLogin !== st) return;
+        if (!res || !res.ok) throw new Error((res && res.error) || '轮询失败');
+        if (res.netease) view.state = Object.assign({}, view.state || {}, { netease: res.netease });
+        if (res.status === 'ok') {
+          st.status = 'done';
+          st.note = '';
+          st.error = '';
+          render();
+          finishNcmLogin();
+          return;
+        }
+        if (res.status === 'expired' || res.status === 'risk') {
+          // 过期是常态（一张码一分多钟）；risk 是「扫了也确认了，但没拿到票」，
+          // 极少见。两种都自动换新码，说法分开 —— 用户得知道不是自己扫错了。
+          if (res.status === 'risk') console.warn('[netease] 扫码成功但没拿到凭据', res.detail || {});
+          await ncmQrRestart(res.status === 'risk'
+            ? '没拿到登录凭据，已换新码再试'
+            : '上一张过期了，已换新码');
+          return;
+        }
+        st.status = res.status === 'scanned' ? 'scanned' : 'wait';
+        st.note = '';
+        st.error = '';
+        render();
+        ncmQrTick(res.status === 'scanned' ? 1400 : 2200);
+      } catch (error) {
+        if (view.ncmLogin !== st) return;
+        // 一次网络抖动不该把二维码判死：退到慢速重试，文案说清在重试。
+        st.error = '网络抖了一下，正在重试…';
+        render();
+        ncmQrTick(4000);
+      }
+    }, delay);
+  }
+
+  async function ncmQrRestart(note) {
+    const st = view.ncmLogin;
+    if (!st) return;
+    window.clearTimeout(ncmQrTimer);
+    ncmQrTimer = 0;
+    st.status = 'loading';
+    st.qr = null;
+    st.note = note || '';
+    st.error = '';
+    render();
+    try {
+      const res = await api('/api/netease/qr/start', {});
+      if (view.ncmLogin !== st) return;
+      if (!res || !res.ok) throw new Error((res && res.error) || '拿不到二维码');
+      // 后端先问了一句「这个壳里是不是已经登录了」——登过的人不该再扫一次。
+      if (res.loggedIn) {
+        if (res.netease) view.state = Object.assign({}, view.state, { netease: res.netease });
+        st.status = 'done';
+        st.qr = null;
+        st.note = '';
+        st.error = '';
+        render();
+        finishNcmLogin();
+        return;
+      }
+      st.key = res.key;
+      st.url = res.url;
+      st.qr = res.qr;
+      st.status = 'wait';
+      st.note = note || '';
+      render();
+      // 换新码的提示留 2.6 秒就够了：一直挂着会让人以为码还是旧的。
+      window.setTimeout(() => {
+        if (view.ncmLogin !== st || !st.note) return;
+        st.note = '';
+        render();
+      }, 2600);
+      ncmQrTick(2000);
     } catch (error) {
-      flash(error && error.message ? error.message : '登录失败');
-    } finally {
-      view.ncmBusy = false;
+      if (view.ncmLogin !== st) return;
+      st.status = 'error';
+      st.error = (error && error.message) || '拿不到二维码';
       render();
     }
+  }
+
+  async function finishNcmLogin() {
+    flash('已登录网易云，会员曲与无损可用');
+    announce('已登录网易云');
+    await refresh();
+    // 成功页留一下再收：直接闪退会让人怀疑到底成没成。
+    window.setTimeout(() => {
+      if (view.ncmLogin && view.ncmLogin.status === 'done') closeNcmLogin();
+    }, 1400);
+    // 下载页正开着就重新解析一次，让无损候选立刻出现在顶部。
+    const dl = view.download;
+    if (dl && dl.song) openDownload(dl.song).catch(() => {});
+  }
+
+  function closeNcmLogin() {
+    if (!view.ncmLogin) return;
+    window.clearTimeout(ncmQrTimer);
+    ncmQrTimer = 0;
+    view.ncmLogin = null;
+    render();
+  }
+
+  async function ncmCopyUrl() {
+    const st = view.ncmLogin;
+    if (!st || !st.url) { flash('二维码还没生成好'); return; }
+    try {
+      await navigator.clipboard.writeText(st.url);
+      flash('登录链接已复制');
+    } catch {
+      flash('复制失败，请手动选择');
+    }
+  }
+
+  /** 退出当前网易云账号。凭据是后端清的（clearCred + credCache = null），
+   *  清完立刻 render，底部那行就从「已登录」回到「登录网易云」。
+   *
+   *  不要求浮层开着：右键菜单里直接退出登录时 view.ncmLogin 是 null，
+   *  以前这里第一行就 return，菜单点了没反应。 */
+  async function ncmLogout(opts) {
+    const st = view.ncmLogin;
+    if (st && st.busy) return;
+    if (st) { st.busy = true; render(); }
+    try {
+      const res = await api('/api/netease/logout', {});
+      if (res && res.netease) view.state = Object.assign({}, view.state || {}, { netease: res.netease });
+      flash('已退出网易云，换号请重新扫码');
+      announce('已退出网易云');
+    } catch (error) {
+      flash((error && error.message) || '退出失败');
+    }
+    if (st && view.ncmLogin === st) {
+      st.busy = false;
+      // 菜单里的「切换账号」紧接着就要开一张新码，这一步交给它自己，
+      // 免得先闪一张码再换一张。
+      if (!(opts && opts.noRestart)) {
+        // 退出之后这张码就没意义了，重开一张新的给下一个人扫。
+        await ncmQrRestart('');
+        return;
+      }
+    }
+    render();
+  }
+
+  function ncmLogin() {
+    // 已经在等就别再建一张：两张码同时轮询，先扫到的那张会被后一张覆盖。
+    if (view.ncmLogin) return;
+    view.ncmLogin = { key: '', url: '', qr: null, status: 'loading', error: '', note: '', busy: false };
+    render();
+    ncmQrRestart('');
+  }
+
+  /** 换号 = 先退干净再开新码。
+   *  直接开新码是不行的：后端的 /qr/start 会先探一句「这个壳里是不是已经
+   *  登录过」，登过就直接返回 loggedIn，浮层里显示「登录成功」，用户根本
+   *  看不到二维码，以为点了没反应。 */
+  async function ncmSwitch() {
+    if (view.ncmLogin) { flash('先扫完手上这张码'); return; }
+    const nc = (view.state && view.state.netease) || null;
+    if (nc && nc.loggedIn) await ncmLogout({ noRestart: true });
+    ncmLogin();
+  }
+
+  /** 右键菜单里的网易云账号段。登录入口就藏在这里：面板底部那一行只负责
+   *  「提示」，账号管理（换号 / 退出）不该常驻占一行。 */
+  function ncmMenuHtml(withSep) {
+    const nc = (view.state && view.state.netease) || null;
+    // 后端没给登录态（老版本、或者接口挂了）时什么都不加：点出来也只会报错。
+    if (!nc) return '';
+    const sep = withSep ? '<div class="mi-menu-sep" role="separator"></div>' : '';
+    if (view.ncmLogin) {
+      return sep + '<button data-act="ncm-login" role="menuitem">继续等待扫码…</button>';
+    }
+    if (nc.loggedIn) {
+      const who = nc.nickname ? '（' + nc.nickname + '）' : '';
+      return sep +
+        '<button data-act="ncm-switch" role="menuitem">切换网易云账号' + esc(who) + '</button>' +
+        '<button data-act="ncm-logout" role="menuitem" data-tone="err">退出网易云登录</button>';
+    }
+    return sep + '<button data-act="ncm-login" role="menuitem">登录网易云…</button>';
+  }
+
+  function renderNcmLogin() {
+    const st = view.ncmLogin;
+    if (!st) {
+      if (ncmQrEl) {
+        const el = ncmQrEl;
+        ncmQrEl = null;
+        ncmQrCodeSig = '';
+        window.clearTimeout(ncmQrTimer);
+        ncmQrTimer = 0;
+        el.style.pointerEvents = 'none';
+        dematerialize(el, () => el.remove(), { velocity: -2.2, response: 0.28 });
+      }
+      return;
+    }
+    if (!ncmQrEl) {
+      ncmQrEl = buildNcmQr();
+      overlay.appendChild(ncmQrEl);
+      fillNcmQr();
+      materialize(ncmQrEl, { response: 0.44, dampingRatio: 0.9 });
+      return;
+    }
+    fillNcmQr();
   }
 
   /** 把网易云解析结果拼成一条候选，格式与聚合站候选同构，UI 只靠 kind 分流。 */
@@ -3151,17 +3690,20 @@ const LISTEN_TIP = '正在识别声源';
     menu.setAttribute('role', 'menu');
     const rect = root.getBoundingClientRect();
     const x = Math.min(event.clientX - rect.left, rect.width - 176);
-    const y = Math.min(event.clientY - rect.top, rect.height - 200);
     menu.style.left = Math.max(6, x) + 'px';
-    menu.style.top = Math.max(6, y) + 'px';
     menu.dataset.key = item.key;
     menu.innerHTML =
       '<button data-act="play" data-id="' + esc(item.key) + '" role="menuitem">试听这一版</button>' +
       '<button data-act="lyrics" data-id="' + esc(item.key) + '" role="menuitem">看歌词</button>' +
       '<button data-act="download" data-id="' + esc(item.key) + '" role="menuitem">下载…</button>' +
       '<button data-act="copy-song" data-id="' + esc(item.key) + '" role="menuitem">复制歌名与艺人</button>' +
-      '<button data-act="forget" data-id="' + esc(item.id) + '" data-key="' + esc(item.key) + '" role="menuitem" data-tone="err">从列表移除</button>';
+      '<button data-act="forget" data-id="' + esc(item.id) + '" data-key="' + esc(item.key) + '" role="menuitem" data-tone="err">从列表移除</button>' +
+      ncmMenuHtml(true);
     overlay.appendChild(menu);
+    // 高度按实测来：菜单项数量随登录态变（多出换号 / 退出两项），
+    // 以前写死 200px，多出来的那两项会被窗口底边切掉。
+    const y = Math.min(event.clientY - rect.top, rect.height - menu.offsetHeight - 12);
+    menu.style.top = Math.max(6, y) + 'px';
     const first = menu.querySelector('button');
     if (first) first.focus({ preventScroll: true });
   });
@@ -3177,7 +3719,7 @@ const LISTEN_TIP = '正在识别声源';
       // 只认"真空处"：列表滚动区、分组标题这种容器点了不算，否则
       // 想点列表里两条之间的缝就把音乐关了。
       const quiet = !event.target.closest(
-        '.mi-player, .mi-row, .mi-cand, .mi-group, .mi-head, .mi-pager, button, input, .mi-sheet, .mi-lyr, .mi-toast'
+        '.mi-player, .mi-row, .mi-cand, .mi-group, .mi-head, .mi-pager, button, input, .mi-sheet, .mi-lyr, .mi-qr, .mi-toast'
       );
       if (view.player && quiet && (event.target === base || event.target === root || event.target.classList.contains('mi-list'))) {
         stopPlayer();
@@ -3375,21 +3917,47 @@ const LISTEN_TIP = '正在识别声源';
             loading: false,
             versionIndex: 0,
             versionCount: 0,
-            startTime: Number(s.startTime) || 0,
+            netease_id: s.netease_id || '',
+            duration_ms: Number(s.duration_ms) || 0,
             query: { title: s.title || '', artist: s.artist || '' },
           };
         }
         if (!p) return;
         if (!p.url) {
-          if (p.loading) break;   // 正在解析，再点一次没意义
+          // 正在解析时按播放键：明说一句「在加载」，不要静默 break ——
+          // 按了没反应，用户只会以为按键坏了（这正是最早那条反馈）。
+          if (p.loading) { flash('正在获取音源，稍等一下'); break; }
           // 同样用钉死的检索词；否则「晴天 (深情版)」这一版按播放会去搜
           // 它自己的名字，回来的版本表和上一轮不是同一个。
           const q = p.query || { title: p.title, artist: p.artist };
-          await playVersion({ title: q.title, artist: q.artist, artwork_url: p.cover, startTime: Number(p.startTime) || 0 }, p.versionIndex || 0);
+          await playVersion({
+            title: q.title,
+            artist: q.artist,
+            artwork_url: p.cover,
+            netease_id: p.netease_id || '',
+            duration_ms: Number(p.duration_ms) || 0,
+          }, p.versionIndex || 0);
           break;
         }
         if (view.playing) { audio.pause(); view.playing = false; }
-        else { try { await audio.play(); view.playing = true; } catch { flash('播放失败'); } }
+        else {
+          // 已经放到尾巴上（列表只有一首、或者顺手拖到了结尾）时，按播放
+          // 要从头开始，而不是在最后一秒再播一遍然后立刻结束。
+          const durNow = Number(audio.duration) || 0;
+          const atEnd = durNow > 0 && (Number(audio.currentTime) || 0) >= durNow - 0.6;
+          if (atEnd) {
+            try { audio.currentTime = 0; } catch { /* 还没 metadata，忽略 */ }
+            view.progress = 0;
+            paintProgress(0);
+          }
+          try {
+            await audio.play();
+            view.playing = true;
+            // 之前那次是被系统拦下的，现在真出声了 —— 把「把点播放开始」擦掉，
+            // 否则副标题会一直挂着一句已经过时的提示。
+            if (view.player) view.player.blocked = false;
+          } catch (error) { flash(playErrorText(error)); }
+        }
         render();
         break;
       }
@@ -3468,16 +4036,13 @@ const LISTEN_TIP = '正在识别声源';
         await api('/api/permissions', {});
         break;
       }
-      case 'ncm-login': await ncmLogin(); break;
-      case 'ncm-cancel': {
-        // 先让界面相信自己已经取消（后端那条长请求可能还要过一会儿才回来），
-        // 再把 helper 杀掉；它的 close 事件会把那次 login() 以 cancelled 收尾。
-        view.ncmBusy = false;
-        render();
-        flash('已取消登录');
-        api('/api/netease/login/cancel', {}).catch(() => {});
-        break;
-      }
+      case 'ncm-login': ncmLogin(); break;
+      case 'ncm-close': closeNcmLogin(); break;
+      case 'ncm-refresh': ncmQrRestart('已换新码'); break;
+      case 'ncm-copy': await ncmCopyUrl(); break;
+      case 'ncm-logout': await ncmLogout(); break;
+      case 'ncm-switch': await ncmSwitch(); break;
+      case 'qr-scrim': if (event.target === target) closeNcmLogin(); break;
       // 关下载页必须走 closeSheet()：它带退场弹簧，也是唯一会顺手掐掉
       // 候选试听的地方。以前这里直接抹掉 view.download，歌还在响、播放条已经没了。
       case 'scrim':
@@ -3751,6 +4316,7 @@ const LISTEN_TIP = '正在识别声源';
       // 必须走 closeLyrics 而不是直接置空：它还要清掉 afterRender 那个
       // 1 秒后自动摊开歌词的定时器。直接置空的话，用户刚按 Esc 关掉的
       // 歌词会被那个定时器在一秒后原样弹回来 —— 看起来像 Esc 失灵。
+      if (view.ncmLogin) { closeNcmLogin(); return; }
       if (view.lyrics) { closeLyrics(); return; }
       // 走 closeSheet 而不是直接把状态置空：这样有条真正的退场弹簧，
       // 以前 Esc 是整块瞬间消失，和点 X 的手感不一致。
@@ -3900,6 +4466,7 @@ const LISTEN_TIP = '正在识别声源';
     // 首屏先画（历史立刻可见），权限结论异步回填 —— 探一次要实采 1.5 秒，
     // 挡在首屏前面会让面板开得慢一拍。
     probePermission();
+    probeNetease();
     // 面板每次被拉到前台都对齐一次后端状态。菜单栏右键菜单能改音效开关、
     // 能触发识别，面板这边必须重新读一遍，否则会一直用旧值。
     // 以前这里靠 window.__miVisible 判可见性 —— 但那个变量全仓没有任何

@@ -544,6 +544,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 }
 .mi-menu button:hover, .mi-menu button:focus-visible { background: var(--field); outline: none; }
 .mi-menu button[data-tone="err"] { color: var(--err); }
+/* 账号段和曲目动作之间的一道线。这两组事不属于同一类：上面动这一行，
+   下面动的是整台机器的登录态 —— 不隔开，误点「退出」的概率太高。 */
+.mi-menu-sep { height: 1px; margin: 5px 4px; background: var(--line); }
 @keyframes mi-menu-in {
   from { opacity: 0; transform: scale(0.96) translateY(-3px); }
   to { opacity: 1; transform: none; }
@@ -684,6 +687,55 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 }
 .mi-p-play:hover::before { opacity: 1; }
 .mi-p-play:active { transform: scale(0.93); transition-duration: 0.06s; }
+
+/* ---------- 音源解析中（loading） ----------
+   解析一次要 0.3-2.6 秒（网易云快、聚合站慢），期间声音是完全没有的。
+   以前的界面在这段时间里长得和「放完了」一模一样：播放条静止、副标题还是
+   艺人名、播放键是一个按了没反应的三角 —— 用户唯一的结论是软件卡死了。
+   这里给三处可见反馈：
+     · 播放键换成转圈环（他本来就盯着那里等）
+     · 歌名走一道扫光（复用 mi-shimmer，和列表骨架同一套语言）
+     · 副标题换成"正在获取音源…"并在 4 秒后改成"还在加载…"（见 playVersion）
+   硬约束：这些元素都在 backdrop-filter 玻璃里，**不能用 opacity 动画**
+   （元素自身 opacity<1 会让 WebKit 丢掉玻璃）。所以转圈只用 transform，
+   扫光只用 background-position，脉冲只用 box-shadow —— 三者都不碰 opacity。 */
+.mi-p-spin {
+  display: block; width: 14px; height: 14px; border-radius: 50%;
+  /* 只留一道亮弧：conic-gradient 从全透明走到白色，读起来才像"在转"，
+     均匀的一圈虚线更像"坏了"。 */
+  background: conic-gradient(from 0turn, rgba(255, 255, 255, 0) 0deg, rgba(255, 255, 255, 0.92) 300deg, rgba(255, 255, 255, 0) 360deg);
+  -webkit-mask-image: radial-gradient(closest-side, transparent 58%, #000 60%);
+  mask-image: radial-gradient(closest-side, transparent 58%, #000 60%);
+  animation: mi-spin 0.9s linear infinite;
+}
+@keyframes mi-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* 解析中：播放键的蓝色玻璃保持不动（它是这条里唯一的锚点，闪掉会像"按钮没了"），
+   只把外扩柔光点亮成一圈呼吸，和"正在响"的静止柔光区分开。 */
+.mi-player.is-loading .mi-p-play::before,
+.mi-lyr.is-loading .mi-p-play::before {
+  opacity: 1;
+  background: radial-gradient(closest-side, rgba(140, 200, 255, 0.30), rgba(140, 200, 255, 0) 78%);
+  animation: mi-breathe 1.5s ease-in-out infinite;
+}
+@keyframes mi-breathe {
+  0%, 100% { transform: scale(0.94); }
+  50% { transform: scale(1.10); }
+}
+
+/* 歌名扫光：用一条 300% 宽的渐变横移，颜色和列表骨架条同源。 */
+.mi-player.is-loading .mi-player-title {
+  background-image: linear-gradient(90deg,
+    rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.92) 34%,
+    rgba(255, 255, 255, 0.42) 48%,
+    rgba(255, 255, 255, 0.92) 62%, rgba(255, 255, 255, 0.92) 100%);
+  background-size: 300% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: mi-shimmer 1.6s linear infinite;
+}
+/* 副标题在解析中亮一档：它是唯一在说"到底在等什么"的地方。 */
+.mi-player.is-loading .mi-player-sub { color: rgba(255, 255, 255, 0.86); }
 /* 播放中：三角换成暂停条时，底色稍亮一档，让「正在响」这件事在缩略尺度上也读得出来 */
 /* 播放中不换配色（蓝色已经是强调色，再亮一档就发白），只把外扩柔光点亮 ——
    "正在响"这件事交给柔光呼吸，比换底色更不抢注意力。 */
@@ -947,6 +999,21 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 /* 挂着翻唱条目的词：副标题换个颜色提一句，别让人以为就是原唱的词。
    只染色不加图标 —— 这里是 10.5px 的小字，多一个符号反而更乱。 */
 .mi-lyr-s.is-cover { color: color-mix(in srgb, var(--accent) 72%, var(--fg3)); }
+/* 解析音源中：副标题换成「正在获取音源…」，这里把它提亮一档当状态行用。
+   和 .is-cover 一样只动颜色，不动 opacity —— 面板是玻璃材质，见文件头约定。 */
+.mi-lyr-s.is-loading { color: color-mix(in srgb, var(--accent) 58%, var(--fg2)); }
+/* 面板级加载态：歌名走扫光（和播放条、列表骨架同一套 mi-shimmer）。
+   歌词正文这时候还是骨架条，两处一起动，整块界面读起来就是「在加载」。 */
+.mi-lyr.is-loading .mi-lyr-n {
+  background-image: linear-gradient(90deg,
+    var(--fg) 0%, var(--fg) 34%,
+    color-mix(in srgb, var(--fg) 42%, transparent) 48%,
+    var(--fg) 62%, var(--fg) 100%);
+  background-size: 300% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: mi-shimmer 1.6s linear infinite;
+}
 
 /* 内容区：上下羽化，字到边缘是"化掉"而不是"被切掉"。 */
 .mi-lyr-body {
@@ -1360,6 +1427,117 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 }
 @keyframes mi-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1); } }
 
+/* ---------- 网易云扫码登录（浮层） ----------
+   登录以前是一个 App 外面的原生小窗：用户扫完不知道成没成，窗口一关就
+   什么都看不到。现在二维码直接画在面板里，扫没扫、确认没确认、过期没
+   过期，全在这一屏上读得出来。
+
+   版式按「用户此刻举着手机」排：码是唯一的视觉主体，状态行紧跟其下
+   （视线从手机回到屏幕的第一落点），按钮退到最底。
+   材质沿用 .mi-lyr 那套（不做 backdrop-filter 双层采样），进出场靠 --mt。 */
+.mi-qr-scrim {
+  position: absolute; inset: 0; z-index: 36;
+  display: flex; align-items: center; justify-content: center;
+  padding: 14px;
+  background: rgba(0, 0, 0, calc(0.42 * var(--mt, 0)));
+  will-change: background;
+}
+.mi-qr {
+  width: 100%; max-width: 320px;
+  display: flex; flex-direction: column;
+  border-radius: 20px;
+  background: var(--lyr-bg);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.34), inset 0 0.5px 0 rgba(255, 255, 255, 0.5);
+  transform: translate3d(0, calc(18px * (1 - var(--mt, 0))), 0) scale(calc(0.94 + 0.06 * var(--mt, 0)));
+  overflow: hidden;
+}
+.mi-qr-hd {
+  display: flex; align-items: center; gap: 9px;
+  padding: 13px 12px 11px;
+}
+.mi-qr-ic {
+  flex: 0 0 auto; width: 28px; height: 28px; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; background: linear-gradient(160deg, #f25c5c, #c62f2f);
+  box-shadow: 0 2px 7px rgba(198, 47, 47, 0.34);
+}
+.mi-qr-tx { flex: 1 1 auto; min-width: 0; }
+.mi-qr-n { font-size: 12.5px; font-weight: 600; color: var(--fg); letter-spacing: 0.002em; }
+.mi-qr-s { margin-top: 2px; font-size: 10.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mi-qr-body { padding: 0 16px 4px; display: flex; flex-direction: column; align-items: center; }
+/* 码面固定白底 + 固定边长：二维码的对比度和静区由标准规定，不能跟着深浅色走，
+   也不能被 flex 拉变形。2 格静区已经画在 SVG 的 viewBox 里。 */
+.mi-qr-code {
+  width: 208px; height: 208px; border-radius: 12px;
+  background: #fff; padding: 0; overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(60, 60, 67, 0.10), 0 3px 12px rgba(0, 0, 0, 0.10);
+  display: flex; align-items: center; justify-content: center;
+}
+.mi-qr-code svg { width: 100%; height: 100%; display: block; }
+.mi-qr-wait { display: flex; align-items: center; justify-content: center; }
+/* 转圈环在白色码面上要用深色才看得见（播放条上那颗是白的）。 */
+.mi-qr-wait .mi-p-spin {
+  background: conic-gradient(from 0turn, rgba(20, 20, 22, 0) 0deg, rgba(20, 20, 22, 0.9) 300deg, rgba(20, 20, 22, 0) 360deg);
+}
+.mi-qr-state {
+  margin-top: 11px; min-height: 15px;
+  font-size: 11.5px; color: var(--fg2); text-align: center;
+  letter-spacing: 0.004em;
+}
+.mi-qr-state[data-tone="live"] { color: var(--accent); font-weight: 600; }
+.mi-qr-state[data-tone="ok"] { color: var(--ok); font-weight: 600; }
+.mi-qr-state[data-tone="warn"] { color: #b8860b; }
+@media (prefers-color-scheme: dark) {
+  .mi-qr-state[data-tone="warn"] { color: #e8b45a; }
+}
+.mi-qr-hint {
+  margin-top: 7px; font-size: 10px; line-height: 1.55; color: var(--fg3);
+  text-align: center; max-width: 250px;
+}
+.mi-qr-foot {
+  display: flex; gap: 8px; padding: 12px 14px 14px;
+}
+.mi-qr-btn {
+  flex: 1 1 0; height: 29px;
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  border: 1px solid var(--line); border-radius: 8px; background: transparent;
+  color: var(--fg2); font-size: 11px; cursor: pointer;
+  transition: border-color 0.13s ease, color 0.13s ease, background 0.13s ease, transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+.mi-qr-btn:hover { border-color: var(--fg3); color: var(--fg); background: var(--hover); }
+.mi-qr-btn:active { transform: scale(0.97); transition-duration: 0.06s; }
+/* 登录成功后不再让人去点「换一张」：那两个键在成功页上是误导。 */
+.mi-qr.is-done .mi-qr-btn[data-act="ncm-refresh"] { display: none; }
+/* 「退出当前账号」只在已登录时出现（JS 控制 hidden），且要比另外两个键更低调：
+   它是补救口，不是主操作。 */
+.mi-qr-btn[data-act="ncm-logout"] { color: var(--fg3); flex: 0 0 auto; padding: 0 12px; }
+.mi-qr-btn[data-act="ncm-logout"]:hover { color: #d43a3a; border-color: rgba(236, 65, 65, 0.5); background: rgba(236, 65, 65, 0.08); }
+@media (prefers-color-scheme: dark) {
+  .mi-qr-btn[data-act="ncm-logout"]:hover { color: #ff7b7b; border-color: rgba(255, 110, 110, 0.5); background: rgba(255, 90, 90, 0.1); }
+}
+/* 已登录的账号条：不再是红色告警，而是一条安静的状态行。 */
+.mi-account.is-on button {
+  border-style: solid; border-color: var(--line); background: transparent; color: var(--fg3);
+}
+.mi-account.is-on button:hover { border-color: var(--fg3); color: var(--fg); background: var(--hover); }
+.mi-qr.is-done .mi-qr-code { box-shadow: 0 0 0 1px rgba(47, 158, 68, 0.28), 0 3px 14px rgba(47, 158, 68, 0.18); }
+/* 等待扫码时给码面一圈很轻的呼吸：面板静止 60 秒会让人以为死机了。
+   只用 box-shadow，不碰 opacity（这层浮在玻璃上）。 */
+.mi-qr.is-idle .mi-qr-code { animation: mi-qr-idle 2.4s ease-in-out infinite; }
+@keyframes mi-qr-idle {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(60, 60, 67, 0.10), 0 3px 12px rgba(0, 0, 0, 0.10); }
+  50% { box-shadow: 0 0 0 1px rgba(60, 60, 67, 0.18), 0 6px 20px rgba(0, 0, 0, 0.16); }
+}
+/* 登录条在等待扫码时不能还是那个红色告警长相 —— 此刻它是一条「进行中」的入口。 */
+.mi-account.is-waiting button {
+  border-style: solid; border-color: rgba(10, 132, 255, 0.42);
+  background: rgba(10, 132, 255, 0.08); color: var(--accent);
+}
+.mi-account.is-waiting button:hover { background: rgba(10, 132, 255, 0.14); border-color: rgba(10, 132, 255, 0.7); }
+@media (prefers-color-scheme: dark) {
+  .mi-account.is-waiting button { color: #7ab8ff; border-color: rgba(122, 184, 255, 0.4); background: rgba(10, 132, 255, 0.14); }
+}
+
 .mi-tag {
   display: inline-block; margin-left: 5px; padding: 0 4px; height: 13px; line-height: 13px;
   border-radius: 3px; font-size: 8.5px; font-weight: 600; letter-spacing: 0.02em;
@@ -1380,7 +1558,7 @@ body.mi-demo { background: #dfe3ea; }
    Apple: 位移换成交叉淡入，不做 scale/translate 的弹簧跑动。
    这里直接把所有 spring 驱动的变量钉死，JS 侧也会走即时分支。 */
 @media (prefers-reduced-motion: reduce) {
-  .mi-sheet, .mi-player, .mi-toast, .mi-scrim, .mi-lyr, .mi-lyr-scrim { transform: none !important; opacity: 1 !important; }
+  .mi-sheet, .mi-player, .mi-toast, .mi-scrim, .mi-lyr, .mi-lyr-scrim, .mi-qr, .mi-qr-scrim { transform: none !important; opacity: 1 !important; }
   .mi-scrim { -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
   .mi-lyr { transform: none !important; }
   .mi-rec, .mi-ico, .mi-primary, .mi-dir, .mi-ghost, .mi-pb, .mi-seg-thumb, .mi-acts, .mi-radio {
@@ -1389,6 +1567,22 @@ body.mi-demo { background: #dfe3ea; }
   .mi-rec:active, .mi-rec.is-pressed { transform: none; }
   /* 骨架条的扫光是无限循环，减少动态时直接停在中间那一帧。 */
   .mi-skel-l { animation: none; background: var(--line); }
+  /* 解析音源的三处循环动效同理：转圈停在 0 度、柔光不再呼吸、扫光回到静态白字。
+     加载中这件事本身还得读得出来 —— 所以副标题的文案（正在获取音源…）保留，
+     那是文字，不是动画。 */
+  .mi-p-spin { animation: none; }
+  .mi-player.is-loading .mi-p-play::before,
+  .mi-lyr.is-loading .mi-p-play::before { animation: none; transform: none; }
+  .mi-player.is-loading .mi-player-title,
+  .mi-lyr.is-loading .mi-lyr-n {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    color: inherit;
+  }
+  /* 扫码浮层的码面呼吸同理：停在常态那一帧，状态行照旧说明在等什么。 */
+  .mi-qr.is-idle .mi-qr-code { animation: none; }
+  .mi-qr-btn { transition-duration: 0.001s !important; }
 }
 
 /* ---- 亮色歌词面板：头部图标与底部控件补对比度 ----
